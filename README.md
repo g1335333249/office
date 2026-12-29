@@ -1,0 +1,92 @@
+# 澜信 LanChat
+
+内网一对一即时通讯。Go 服务端同时提供 Vue 网页、HTTP API 和 WebSocket。Windows x64 客户端用 Tauri 2 和 WebView2 加载同一服务，启动时填写服务地址。服务器运行在 Linux amd64 Docker 中，复用已有 MySQL 和可选 Redis。仅运行一个服务实例，在线状态和 WebRTC 信令由该进程管理。
+
+## 获取程序
+
+构建在 [GitHub Actions](https://github.com/g1335333249/office/actions/workflows/build.yml) 完成。推送代码或手动运行 LanChat 工作流，成功后在对应运行的 Artifacts 下载以下文件。
+
+| 制品 | 用途 |
+| --- | --- |
+| LanChat-Docker-linux-amd64 | 离线镜像、校验文件、Compose、配置模板和本说明 |
+| LanChat-Windows-x64 | NSIS 安装程序和独立 EXE。两者均未签名，目标电脑需提前安装 Microsoft Edge WebView2 Runtime |
+| LanChat-Web | 同版本静态网页。镜像已内置，通常不需要另外部署 |
+
+工作流在 Linux 上执行 Vue 类型检查、Go 测试、MySQL 初始化与重复启动测试，以及多用户 Chromium 测试。Windows 任务检查可执行文件和安装包是否生成。实际内网的网络隔离策略和 Windows 端互通需在部署环境验收。
+
+## 首次部署
+
+1. 在现有 MySQL 8 上创建专用空库和专用账号，字符集使用 utf8mb4。账号只授权此库，初版需要 SELECT、INSERT、UPDATE、DELETE、CREATE、INDEX、REFERENCES，后续迁移按脚本补充 ALTER 等权限。建议限制账号允许连接的来源。不要使用其他系统的业务库。
+2. 解压 Docker 制品，在解压目录执行下列命令。镜像和前端均已构建好。
+
+```sh
+sha256sum -c SHA256SUMS
+docker load -i lanchat-linux-amd64.tar.gz
+cp .env.example .env
+chmod 600 .env
+```
+
+3. 修改 `.env`，用单引号包围含特殊字符的密码。不得将实际凭据提交到 Git。
+
+| 变量 | 说明 |
+| --- | --- |
+| PUBLIC_ORIGIN | 客户端使用的唯一完整来源，如 https://chat.example.lan 。省略默认端口，不含路径。登录和 WebSocket 校验 Origin |
+| BIND_ADDR / HTTP_PORT | 默认 127.0.0.1 / 8080，适合宿主机反向代理。隔离测试网直连时将 BIND_ADDR 改为内网网卡地址，PUBLIC_ORIGIN 对应改为 http://内网地址:8080 |
+| MYSQL_ADDR | 可从容器到达的主机和端口。同宿主机服务可用 host.docker.internal:3306，服务需监听 Docker 网桥可达地址。容器内的 127.0.0.1 指向容器本身 |
+| MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD | MySQL 库名、账号和密码。MYSQL_TLS=true 需要数据库证书受信任且主机名匹配 |
+| ADMIN_PASSWORD | 首次启动为 admin 初始化的密码，10–72 字节。用户表有记录后该变量不再修改密码，首次登录成功后可清空变量并重建容器 |
+| REDIS_ADDR / REDIS_USER / REDIS_PASSWORD | 可选，独立 Redis 实例地址和凭据。用于登录限流，使用 lanchat:login: 前缀和 60 秒过期时间。配置后启动时检查连接。未配置或运行中限流调用失败时使用进程内计数 |
+
+4. 启动并检查日志。
+
+```sh
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 lanchat
+```
+
+反向代理应转发整个站点、支持 WebSocket 升级并允许 10 MiB 图片。正式环境请在网关配置受信任的 HTTPS，明文 HTTP 会暴露凭据和消息。以下片段放入同宿主机现有的 Nginx HTTPS 虚拟主机。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 90s;
+    client_max_body_size 11m;
+}
+```
+
+5. 浏览器打开 PUBLIC_ORIGIN，使用 admin 登录，从左侧管理后台添加成员。Windows 用户打开客户端并连接同一地址。服务健康检查地址为 /healthz。
+
+## 升级与自动 SQL 迁移
+
+升级前备份专用数据库和 Docker 卷 `lanchat-data`，保留旧镜像。将新版部署包解压到单独目录，核对配置变更，在原 Compose 项目目录载入新镜像并更新 Compose 配置，保留原有 .env 和数据卷。
+
+```sh
+docker load -i /path/to/new/lanchat-linux-amd64.tar.gz
+docker compose up -d --force-recreate
+docker compose logs --tail=100 lanchat
+```
+
+- SQL 编译进服务端。在 `migrations/` 下新增如 `0003_add_groups.sql` 的四位递增编号脚本，采用 UTF-8、LF 换行。支持多条 MySQL 语句，不支持命令行客户端的 DELIMITER、SOURCE 等指令。不要修改、删除或在历史版本间插入已发布脚本。
+- 每次启动先用 MySQL 命名锁串行执行检查。逐项比较 `lanchat_migrations` 中的文件名、SHA-256 和完成时间，只执行新增脚本，再开放 HTTP 服务。可用以下查询审计。
+
+```sql
+SELECT name, checksum, started_at, applied_at
+FROM lanchat_migrations ORDER BY name;
+```
+
+- MySQL 部分 DDL 会隐式提交。脚本执行前写入开始记录，成功后写入完成时间。若中断、校验不一致或程序版本落后，服务会拒绝启动。先停容器并检查日志。推荐恢复升级前备份和对应镜像再处理问题，勿直接删除历史记录或假定 DDL 自动回滚。未使用本迁移系统管理的旧库不能按表名自动推断版本。
+- 图片保存在 /data/images，MySQL 保存消息和图片索引。恢复时使用同一时间点的数据库和图片卷。普通文件只存在发送者设备，服务端没有副本。
+
+## 验收与限制
+
+- 账号 A 给 B 发送文字，B 未打开会话时显示未读。B 将会话置于前台并看到消息后 A 收到已读回执。已读状态按接收人和消息保存，表示已展示，不能证明本人阅读。点击图片可预览原图，支持 PNG、JPEG、GIF，单张最大 10 MiB 和 3200 万像素。
+- 通过回形针选择文件，服务器只接收文件名、大小和会话信息，下载时用 WebRTC 分块直传。双方需允许点对点网络连接。没有公网 STUN、TURN、服务器中转、离线缓存或断点续传。跨 VLAN 或终端隔离可能导致连接失败。
+- **原发送窗口必须保持打开**。关闭、刷新、退出登录、原文件失效后，需要重新发送。在线状态表示账号在线，不保证原分享仍存在。支持直接写盘时使用系统文件选择器，否则只接收 128 MiB 以内的文件。接收端检查传输长度，取消后重新下载。
+- 建议在实际内网分别测试 Windows 互传、网页互传和两端互传，包括跨网段场景。对比源文件和下载文件的 SHA-256，验证非会话成员无法查看图片或下载文件。
+- 管理页面展示进程 CPU（每核 100%）、RSS、容器非回环接口累计收发量、图片字节数、MySQL 表和索引估算、用户与连接数。流量取自容器网络命名空间，使用 host 网络会包含宿主机流量。共享数据库和 Redis 的其他负载不计入资源统计。
+- 当前无群聊、远程控制、托盘常驻功能。会话、成员、消息与逐人回执表可用于后续群聊扩展。远程协助需单独实现受控端授权和会话终止。

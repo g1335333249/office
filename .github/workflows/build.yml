@@ -1,0 +1,109 @@
+name: LanChat
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root-ci-only
+          MYSQL_DATABASE: lanchat
+          MYSQL_USER: lanchat
+          MYSQL_PASSWORD: mysql-ci-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=5s --health-timeout=5s --health-retries=25
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build web and Linux image, type-check and run Go tests
+        run: docker build -t lanchat:offline .
+      - name: Start with existing MySQL and Redis, then verify migration replay
+        run: |
+          set -eu
+          cp .env.example .env
+          export MYSQL_PASSWORD=mysql-ci-only
+          docker compose config --quiet
+          docker run -d --network host --name ci \
+            -e MYSQL_ADDR=127.0.0.1:3306 -e MYSQL_PASSWORD \
+            -e REDIS_ADDR=127.0.0.1:6379 -e ADMIN_PASSWORD='CiPassword001!' \
+            -e PUBLIC_ORIGIN=http://127.0.0.1:8080 lanchat:offline
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
+          docker logs ci 2>&1 | grep -F 'migrations applied=0 new='
+          docker restart ci
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
+          docker logs ci 2>&1 | grep -E 'migrations applied=[1-9][0-9]* new=0'
+      - name: Test two-party WebRTC and message access in Chromium
+        working-directory: tests
+        run: |
+          npm install --no-save --no-audit --no-fund @playwright/test@1.56.1
+          npx playwright install --with-deps chromium
+          npx playwright test --workers=1 --reporter=line
+      - if: failure()
+        run: docker logs ci || true
+      - name: Package deployment kit
+        run: |
+          mkdir -p kit web-dist
+          docker cp ci:/web/. web-dist/
+          docker save lanchat:offline | gzip -1 > kit/lanchat-linux-amd64.tar.gz
+          cp compose.yaml .env.example README.md kit/
+          cd kit && sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanChat-Docker-linux-amd64
+          path: kit/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanChat-Web
+          path: web-dist/
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Generate icons and build x64 NSIS installer
+        run: |
+          npm install --global @tauri-apps/cli@2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          tauri icon icon.svg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          tauri build --bundles nsis
+      - name: Check executable and installer
+        run: |
+          Get-Item target/release/lanchat.exe
+          if (!(Get-ChildItem target/release/bundle/nsis/*setup.exe)) { throw "Missing installer" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LanChat-Windows-x64
+          path: |
+            desktop/target/release/lanchat.exe
+            desktop/target/release/bundle/nsis/*setup.exe
+          if-no-files-found: error

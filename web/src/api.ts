@@ -1,0 +1,49 @@
+export type Person = {
+  id: number
+  name: string
+  username: string
+  admin: boolean
+  enabled: boolean
+  online: boolean
+  unread: number
+  last: string
+  at: number
+}
+export type Msg = {
+  id: number
+  from: number
+  to: number
+  kind: 'text' | 'file' | 'image'
+  body: string
+  size: number
+  seen: number
+  at: number
+}
+export async function api<T = any>(path: string, body?: unknown): Promise<T> {
+  const options: RequestInit =
+    body === undefined
+      ? {}
+      : {
+          method: 'POST',
+          body: body instanceof Blob ? body : JSON.stringify(body),
+          headers: body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+        }
+  const res = await fetch('/api/' + path, options)
+  if (res.status === 401 && !['login', 'me'].includes(path)) location.reload()
+  if (!res.ok) throw Error((await res.text()).trim() || '网络请求失败')
+  return res.json()
+}
+export function bytes(n: number) {
+  let i = 0
+  while (n >= 1024 && i < 4) {
+    i++
+    n /= 1024
+  }
+  return n.toFixed(i ? 1 : 0) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
+}
+export function time(t: number) {
+  const day = new Date(t)
+  return day.toDateString() === new Date().toDateString()
+    ? day.toTimeString().slice(0, 5)
+    : day.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+}

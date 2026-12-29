@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>澜信 · LanChat</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f1f6fd;
+        color: #192f50;
+        font:
+          15px 'Microsoft YaHei',
+          sans-serif;
+      }
+      form {
+        background: #fff;
+        padding: 42px;
+        border-radius: 22px;
+        box-shadow: 0 16px 50px #17477513;
+        width: 360px;
+      }
+      h1 {
+        color: #2164da;
+        margin-top: 0;
+      }
+      small {
+        color: #637994;
+        line-height: 2;
+      }
+      input,
+      button {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 13px;
+        border-radius: 9px;
+        margin: 12px 0 18px;
+        font: inherit;
+        border: 1px solid #dce4ee;
+      }
+      button {
+        background: #2164da;
+        color: #fff;
+        cursor: pointer;
+      }
+      p {
+        color: #aa411e;
+      }
+    </style>
+  </head>
+  <body>
+    <form>
+      <h1>澜信 · LanChat</h1>
+      <label
+        >内网服务器地址<input type="url" required placeholder="https://chat.example.lan" autofocus
+      /></label>
+      <button>连接服务器</button><small>请仅连接管理员提供的可信地址。下次启动会记住该地址。</small>
+      <p role="alert"></p>
+    </form>
+    <script src="connect.js"></script>
+  </body>
+</html>

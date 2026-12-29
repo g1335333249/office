@@ -1,0 +1,34 @@
+services:
+  lanchat:
+    image: lanchat:offline
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+    environment:
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN}"
+      MYSQL_ADDR: "${MYSQL_ADDR:?set MYSQL_ADDR}"
+      MYSQL_USER: "${MYSQL_USER:-lanchat}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?set MYSQL_PASSWORD}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-lanchat}"
+      MYSQL_TLS: "${MYSQL_TLS:-false}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      REDIS_ADDR: "${REDIS_ADDR:-}"
+      REDIS_USER: "${REDIS_USER:-}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - files:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  files:
+    name: lanchat-data

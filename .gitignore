@@ -1,0 +1,9 @@
+.env
+data/
+node_modules/
+web/dist/
+desktop/target/
+desktop/gen/
+playwright-report/
+test-results/
+.DS_Store
