@@ -23,7 +23,8 @@ type Job = {
   touch: () => void
 }
 export const files = new Map<number, { file: File; to: number }>()
-export const progress = reactive<Record<number, { status: string; percent: number; busy: boolean }>>({})
+type Progress = { status: string; percent: number; busy: boolean }
+export const progress = reactive<Record<number, Progress>>({})
 const incoming = new Map<string, Job>()
 const chunk = 16384
 const batch = 2 * 1024 * 1024
@@ -150,7 +151,8 @@ export function cancel(id: number) {
 }
 export async function download(m: Msg) {
   if (progress[m.id]?.busy) return
-  const p = (progress[m.id] = reactive({ status: '准备下载', percent: 0, busy: true }))
+  const p = reactive<Progress>({ status: '准备下载', percent: 0, busy: true })
+  progress[m.id] = p
   const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
   let writer: Sink | undefined
   const chunks: ArrayBuffer[] = []

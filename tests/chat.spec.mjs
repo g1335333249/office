@@ -69,7 +69,7 @@ test('private chat, receipts, images, RTC download and administration', async ({
     .locator('input[type=file]')
     .last()
     .setInputFiles({ name: 'report.bin', mimeType: 'application/octet-stream', buffer: file })
-  await expect(b.getByText('report.bin')).toBeVisible()
+  await expect(b.locator('article').getByText('report.bin', { exact: true })).toBeVisible()
   await b.evaluate(() => {
     delete window.showSaveFilePicker
   })
