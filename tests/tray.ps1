@@ -3,6 +3,25 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class WindowTest {
+  private delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int size);
+  // MainWindowHandle can refer to Tao's event target during startup.
+  public static IntPtr FindChatWindow(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((hwnd, data) => {
+      uint owner;
+      GetWindowThreadProcessId(hwnd, out owner);
+      if (owner != pid || !IsWindowVisible(hwnd)) return true;
+      var title = new System.Text.StringBuilder(256);
+      GetWindowText(hwnd, title, title.Capacity);
+      if (title.ToString() != "澜信 · LanChat") return true;
+      found = hwnd;
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int size);
@@ -31,13 +50,15 @@ function Wait-ForWindowState([scriptblock]$Condition) {
   throw "Timeout waiting for $Condition"
 }
 try {
-  Wait-ForWindowState { $process.MainWindowHandle -ne [IntPtr]::Zero }
-  $handle = $process.MainWindowHandle
+  Wait-ForWindowState { [WindowTest]::FindChatWindow($process.Id) -ne [IntPtr]::Zero }
+  $handle = [WindowTest]::FindChatWindow($process.Id)
+  if ($handle -eq [IntPtr]::Zero) { throw 'Missing chat window' }
   Start-Sleep -Seconds 2
   $className = [System.Text.StringBuilder]::new(256)
   [void][WindowTest]::GetClassName($handle, $className, 256)
   Write-Host "Class $className, responding $($process.Responding)"
-  Write-Host "Minimizing $($process.MainWindowTitle) handle $handle"
+  if ($className.ToString() -eq 'Tao Thread Event Target') { throw 'Unexpected event window' }
+  Write-Host "Minimizing 澜信 · LanChat handle $handle"
   # WM_SYSCOMMAND / SC_MINIMIZE
   if (![WindowTest]::PostMessage($handle,0x112,0xF020,0)) { throw "Cannot send minimize" }
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
