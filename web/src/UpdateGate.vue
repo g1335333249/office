@@ -16,6 +16,7 @@ const running = ref(false),
   status = ref(''),
   percent = ref(0)
 const labels: Record<string, string> = {
+  confirm: '请在系统窗口中确认安装',
   signature: '正在获取安装包签名',
   download: '正在下载安装包',
   verify: '正在校验签名和版本',
@@ -37,7 +38,7 @@ function retry() {
 function install() {
   if (!policy.value || running.value) return
   running.value = true
-  status.value = '请在系统窗口中确认安装'
+  status.value = '正在核对发布信息'
   percent.value = 0
   const title = document.title
   document.title = 'LanChat:install:' + policy.value.version
@@ -59,7 +60,7 @@ onMounted(() => {
     clearTimeout(timeout)
     status.value = labels[state] || '更新失败，请重试'
     percent.value = p
-    running.value = ['signature', 'download', 'verify', 'install'].includes(state)
+    running.value = ['confirm', 'signature', 'download', 'verify', 'install'].includes(state)
   })
   window.addEventListener('lanchat-check', () => checkUpdates())
   window.addEventListener('focus', () => {

@@ -136,7 +136,7 @@ jobs:
         run: |
           if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing update signing key' }
           $exe = "package/LanChat-v$env:APP_VERSION-windows-x64-setup.exe"
-          tauri signer sign --app-version $env:APP_VERSION --password "" $exe
+          tauri signer sign --app-version $env:APP_VERSION --password= $exe
           if ($LASTEXITCODE -or !(Test-Path "$exe.sig")) { throw 'Update signing failed' }
       - name: Verify installer and signed version with the embedded public key
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
