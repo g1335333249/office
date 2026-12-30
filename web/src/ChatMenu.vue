@@ -8,6 +8,10 @@ const items = ref<Action[]>([]),
 function close() {
   items.value = []
 }
+function choose(run: () => void) {
+  close()
+  run()
+}
 function outside(e: Event) {
   if (!panel.value?.contains(e.target as Node)) close()
 }
@@ -50,10 +54,7 @@ defineExpose({
       v-for="[label, run] in items"
       :key="label"
       role="menuitem"
-      @click="
-        close()
-        run()
-      "
+      @click="choose(run)"
     >
       {{ label }}
     </button>

@@ -30,6 +30,10 @@ const labels: Record<string, string> = {
   cancel: '已取消安装。',
 }
 let timeout = 0
+function retry() {
+  status.value = ''
+  void checkUpdates(true)
+}
 function install() {
   if (!policy.value || running.value) return
   running.value = true
@@ -101,13 +105,7 @@ onMounted(() => {
         <button v-if="!blocked && !running" @click="promptOpen = false">
           {{ available ? '稍后再说' : '关闭' }}
         </button>
-        <button
-          :disabled="checking || running"
-          @click="
-            status = ''
-            checkUpdates(true)
-          "
-        >
+        <button :disabled="checking || running" @click="retry">
           <RefreshCw />{{ checking ? '检查中' : '重新检查' }}
         </button>
         <a v-if="legacy && available" :href="policy?.url" class="primary" download>下载安装包</a>
