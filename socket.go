@@ -10,18 +10,19 @@ import (
 )
 
 type event struct {
-	Counts   map[int64]int `json:"counts,omitempty"`
-	Type     string        `json:"type"`
-	Message  *message      `json:"message,omitempty"`
-	IDs      []int64       `json:"ids,omitempty"`
-	Seen     int64         `json:"seen,omitempty"`
-	From     int           `json:"from,omitempty"`
-	To       int           `json:"to,omitempty"`
-	File     int64         `json:"file,omitempty"`
-	SDP      string        `json:"sdp,omitempty"`
-	Source   string        `json:"source,omitempty"`
-	Dest     string        `json:"dest,omitempty"`
-	Transfer string        `json:"transfer,omitempty"`
+	Reaction *reactionUpdate `json:"reaction,omitempty"`
+	Counts   map[int64]int   `json:"counts,omitempty"`
+	Type     string          `json:"type"`
+	Message  *message        `json:"message,omitempty"`
+	IDs      []int64         `json:"ids,omitempty"`
+	Seen     int64           `json:"seen,omitempty"`
+	From     int             `json:"from,omitempty"`
+	To       int             `json:"to,omitempty"`
+	File     int64           `json:"file,omitempty"`
+	SDP      string          `json:"sdp,omitempty"`
+	Source   string          `json:"source,omitempty"`
+	Dest     string          `json:"dest,omitempty"`
+	Transfer string          `json:"transfer,omitempty"`
 }
 type client struct {
 	version string

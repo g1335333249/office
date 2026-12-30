@@ -16,7 +16,9 @@ export type Person = {
   last: string
   at: number
 }
-export type Msg = {
+export type Reaction = { user: number; name: string; emoji: string }
+export type ReactionUpdate = { id: number; reactionVersion?: number; reactions?: Reaction[] }
+export type Msg = ReactionUpdate & {
   author?: string
   total: number
   read: number

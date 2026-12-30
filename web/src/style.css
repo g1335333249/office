@@ -436,13 +436,6 @@ footer svg {
 .tools {
   gap: 2px;
 }
-textarea {
-  resize: none;
-  border: 0;
-  padding: 4px 8px;
-  height: 70px;
-  display: block;
-}
 .actions {
   justify-content: space-between;
   padding-left: 8px;
@@ -763,14 +756,6 @@ nav .self {
   max-height: min(35dvh, 330px);
   overflow-y: auto;
 }
-.draft textarea {
-  min-height: 64px;
-  field-sizing: content;
-  height: auto;
-}
-.draft.illustrated textarea {
-  min-height: 32px;
-}
 .draft-pic {
   width: fit-content;
   max-width: 100%;
@@ -790,10 +775,6 @@ nav .self {
   color: white;
   background: #102139ae;
   padding: 3px;
-}
-.draft-pic svg {
-  width: 15px;
-  height: 15px;
 }
 .mixed {
   display: flex;
@@ -904,4 +885,198 @@ nav .available::after {
   height: 7px;
   border-radius: 50%;
   background: #ff6f61;
+}
+.draft {
+  position: relative;
+  scrollbar-width: thin;
+  cursor: text;
+}
+.draft .ProseMirror {
+  min-height: 72px;
+  padding: 5px 8px;
+  outline: none;
+  cursor: text;
+  position: relative;
+  white-space: break-spaces;
+  font-variant-ligatures: none;
+}
+.draft.blank .ProseMirror > p:only-child:first-child::before {
+  content: '输入消息…';
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: #909baa;
+}
+.rich {
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 15px;
+}
+.rich p,
+.rich ul,
+.rich ol,
+.rich blockquote,
+.rich pre {
+  margin: 0;
+}
+.rich ul,
+.rich ol {
+  padding-left: 1.65em;
+}
+.rich blockquote {
+  border-left: 3px solid #9eb5d4;
+  padding-left: 12px;
+  color: #536984;
+  margin: 4px 0;
+}
+.rich code,
+.rich pre {
+  white-space: pre-wrap;
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  background: #5a759b1a;
+  border-radius: 5px;
+  padding: 2px 4px;
+}
+.rich pre {
+  padding: 10px 12px;
+  margin: 4px 0;
+  tab-size: 4;
+}
+.rich pre code {
+  background: none;
+  padding: 0;
+}
+.rich a {
+  color: #1656c7;
+  text-underline-offset: 3px;
+  text-decoration: underline;
+}
+.draft-pic button {
+  height: 22px;
+  width: 22px;
+  border-radius: 50%;
+  font-size: 18px;
+}
+.draft-pic.ProseMirror-selectednode img {
+  outline: 2px solid var(--blue);
+}
+.tools {
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 5px 0 8px;
+}
+.tools button {
+  padding: 6px;
+  color: #667286;
+  border-radius: 6px;
+}
+.tools button[aria-pressed='true'],
+.emoji-picker button[aria-pressed='true'] {
+  background: #e4eeff;
+  color: #1656c7;
+}
+.tools button:hover {
+  color: var(--blue);
+}
+.tools svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 2;
+}
+.tool-rule {
+  height: 16px;
+  width: 1px;
+  background: var(--rule);
+  margin: 0 4px;
+}
+.actions {
+  padding-top: 6px;
+  border-top: 1px solid #f2f4f8;
+}
+.link-dialog label input {
+  margin-top: 6px;
+}
+.link-dialog [role='alert'] {
+  color: #c54646;
+}
+.emoji-picker {
+  position: fixed;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+  padding: 9px;
+  border-radius: 14px;
+  box-shadow: 0 6px 28px #16284a27;
+  background: white;
+  border: 1px solid var(--rule);
+  z-index: 8;
+  width: min(328px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+}
+.emoji-picker button {
+  font-size: 22px;
+  min-width: 0;
+  padding: 2px;
+}
+footer .react-action {
+  padding: 2px 4px;
+  color: #8799af;
+}
+footer .react-action:hover {
+  color: var(--blue);
+}
+footer .react-action svg {
+  width: 16px;
+  height: 16px;
+}
+.reaction-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 85%;
+  margin-top: 5px;
+}
+.mine .reaction-row {
+  justify-content: flex-end;
+}
+.reaction-row button {
+  padding: 1px 8px;
+  background: #f4f6f9;
+  color: #4e617a;
+  border-radius: 14px;
+  font-size: 15px;
+  gap: 5px;
+  border: 1px solid transparent;
+}
+.reaction-row span {
+  font-size: 12px;
+  font-weight: 600;
+}
+.reaction-row button[aria-pressed='true'] {
+  background: #ecf3ff;
+  color: #1d61cc;
+  border-color: #aecafb;
+}
+.reaction-row button:hover {
+  border-color: var(--blue);
+}
+@media (max-height: 600px) {
+  .draft .ProseMirror {
+    min-height: 40px;
+  }
+  .draft {
+    max-height: 22dvh;
+  }
+  .tools button {
+    padding: 4px;
+  }
+  .composer {
+    margin: 6px 12px;
+  }
 }

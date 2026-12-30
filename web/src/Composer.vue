@@ -1,153 +1,333 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ImagePlus, Paperclip, Send, X } from 'lucide-vue-next'
+import { ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { Editor, Node, type JSONContent } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import {
+  Bold,
+  Strikethrough,
+  Italic,
+  Underline,
+  ListOrdered,
+  List,
+  Quote,
+  Link2,
+  Braces,
+  SquareCode,
+  Smile,
+  ImagePlus,
+  Paperclip,
+  Send,
+  X,
+} from 'lucide-vue-next'
 import { api, type Msg } from './api'
 import { files } from './transfer'
+import EmojiPicker from './EmojiPicker.vue'
+import { validLink } from './RichText'
 const props = defineProps<{ to: number }>()
 const emit = defineEmits<{ sent: [m: Msg]; error: [e: unknown] }>()
-type Block = { text: string; file?: File; url?: string }
-const drafts = ref<Record<number, Block[]>>({})
-watch(
-  () => props.to,
-  (id) => {
-    drafts.value[id] ??= [{ text: '' }]
-  },
-  { immediate: true, flush: 'sync' },
-)
-const blocks = computed(() => drafts.value[props.to])
-onUnmounted(() => {
-  for (const list of Object.values(drafts.value))
-    for (const b of list) if (b.url) URL.revokeObjectURL(b.url)
-})
-const hasImages = computed(() => blocks.value.length > 1)
-const canSend = computed(() => hasImages.value || blocks.value.some((b) => b.text.trim()))
 const busy = ref(false),
-  editor = ref<HTMLElement>(),
+  canSend = ref(false),
+  hasImages = ref(false),
+  multiline = ref(false)
+const host = ref<HTMLElement>(),
   imageInput = ref<HTMLInputElement>(),
-  fileInput = ref<HTMLInputElement>()
-let active = 0
+  fileInput = ref<HTMLInputElement>(),
+  picker = ref<InstanceType<typeof EmojiPicker>>()
+const link = ref(''),
+  linkLabel = ref(''),
+  linkOpen = ref(false),
+  linkInvalid = ref(false),
+  linkInput = ref<HTMLInputElement>()
+const active = ref<string[]>([])
+const buttons = [
+  { name: 'bold', label: '加粗', icon: Bold, run: () => editor.chain().focus().toggleBold().run() },
+  {
+    name: 'strike',
+    label: '删除线',
+    icon: Strikethrough,
+    run: () => editor.chain().focus().toggleStrike().run(),
+  },
+  { name: 'italic', label: '斜体', icon: Italic, run: () => editor.chain().focus().toggleItalic().run() },
+  {
+    name: 'underline',
+    label: '下划线',
+    icon: Underline,
+    run: () => editor.chain().focus().toggleUnderline().run(),
+  },
+  {
+    name: 'orderedList',
+    label: '有序列表',
+    icon: ListOrdered,
+    run: () => editor.chain().focus().toggleOrderedList().run(),
+  },
+  {
+    name: 'bulletList',
+    label: '无序列表',
+    icon: List,
+    run: () => editor.chain().focus().toggleBulletList().run(),
+  },
+  {
+    name: 'blockquote',
+    label: '引用',
+    icon: Quote,
+    run: () => editor.chain().focus().toggleBlockquote().run(),
+  },
+  { name: 'link', label: '链接', icon: Link2, run: editLink },
+  { name: 'code', label: '行内代码', icon: Braces, run: () => editor.chain().focus().toggleCode().run() },
+  {
+    name: 'codeBlock',
+    label: '代码块',
+    icon: SquareCode,
+    run: () => editor.chain().focus().toggleCodeBlock().run(),
+  },
+]
+let editor: Editor
+let nextId = 0
+type Draft = { doc?: JSONContent; photos: Map<number, File> }
+const drafts = new Map<number, Draft>()
+function draft(id: number) {
+  if (!drafts.has(id)) drafts.set(id, { photos: new Map() })
+  return drafts.get(id)!
+}
+// Images are top-level blocks only. Their local IDs are never accepted as server image paths.
+const doc = Node.create({ name: 'doc', topNode: true, content: '(block | upload)+' })
+const upload = Node.create({
+  name: 'upload',
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return { id: { default: 0 } }
+  },
+  renderHTML() {
+    return ['div', { 'data-upload': '' }]
+  },
+  addNodeView() {
+    return ({ node, getPos, editor: owner }) => {
+      const dom = document.createElement('div'),
+        img = document.createElement('img'),
+        remove = document.createElement('button')
+      dom.className = 'draft-pic'
+      const file = draft(props.to).photos.get(node.attrs.id)
+      const url = file ? URL.createObjectURL(file) : ''
+      img.src = url
+      img.alt = '待发送图片'
+      remove.setAttribute('aria-label', '移除图片')
+      remove.textContent = '×'
+      remove.type = 'button'
+      remove.onmousedown = (e) => e.preventDefault()
+      remove.onclick = () => {
+        const pos = getPos()
+        if (!busy.value && pos != null)
+          owner
+            .chain()
+            .focus()
+            .deleteRange({ from: pos, to: pos + node.nodeSize })
+            .run()
+      }
+      dom.append(img, remove)
+      return { dom, stopEvent: (e) => e.target === remove, destroy: () => URL.revokeObjectURL(url) }
+    }
+  },
+})
+function refresh(e: Editor) {
+  active.value = buttons.filter((b) => e.isActive(b.name)).map((b) => b.name)
+  multiline.value = ['listItem', 'blockquote', 'codeBlock'].some((name) => e.isActive(name))
+  hasImages.value = e.getJSON().content?.some((n) => n.type === 'upload') || false
+  canSend.value = hasImages.value || !!e.state.doc.textContent.trim()
+}
+function mount() {
+  editor = new Editor({
+    element: host.value!,
+    content: draft(props.to).doc,
+    extensions: [
+      doc,
+      upload,
+      StarterKit.configure({
+        document: false,
+        heading: false,
+        horizontalRule: false,
+        link: { openOnClick: false, autolink: false, linkOnPaste: false },
+      }),
+    ],
+    editable: !busy.value,
+    injectCSS: false,
+    editorProps: {
+      attributes: { class: 'rich', role: 'textbox', 'aria-label': '输入消息', 'aria-multiline': 'true' },
+      handleKeyDown(view, e) {
+        if (e.key !== 'Enter' || e.isComposing || view.composing || e.keyCode === 229) return false
+        if (!e.ctrlKey && !e.metaKey && (e.shiftKey || multiline.value || hasImages.value)) return false
+        void send()
+        return true
+      },
+      handleDOMEvents: {
+        paste(view, e) {
+          if (!e.clipboardData) return false
+          e.preventDefault()
+          const pics = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+          if (pics.length) insert(pics)
+          else if (e.clipboardData.getData('text/plain'))
+            view.pasteText(e.clipboardData.getData('text/plain'))
+          return true
+        },
+        drop(_, e) {
+          e.preventDefault()
+          return true
+        },
+      },
+    },
+    onTransaction: ({ editor: e }) => refresh(e),
+  })
+  refresh(editor)
+}
+onMounted(mount)
 watch(
   () => props.to,
-  () => {
-    active = 0
+  (_, old) => {
+    linkOpen.value = false
+    picker.value?.close()
+    draft(old).doc = editor.getJSON()
+    editor.destroy()
+    mount()
   },
 )
-function area(index: number) {
-  return editor.value?.querySelectorAll('textarea')[index]
-}
-function focus(index: number, pos = 0) {
-  active = index
-  nextTick(() => {
-    const t = area(index)
-    t?.focus()
-    t?.setSelectionRange(pos, pos)
+onBeforeUnmount(() => editor?.destroy())
+function insert(pics: File[]) {
+  if (!pics.length || busy.value) return
+  const photos = draft(props.to).photos
+  const images = editor.getJSON().content?.filter((n) => n.type === 'upload') || []
+  if (images.length + pics.length > 9) return emit('error', Error('一次最多发送 9 张图片'))
+  if (pics.some((f) => !['image/png', 'image/jpeg', 'image/gif'].includes(f.type)))
+    return emit('error', Error('仅支持 PNG、JPEG 和 GIF'))
+  if (
+    pics.reduce((s, f) => s + f.size, 0) +
+      images.reduce((s, n) => s + (photos.get(n.attrs!.id)?.size || 0), 0) >
+    10485760
+  )
+    return emit('error', Error('图片总大小不能超过 10 MiB'))
+  const nodes: JSONContent[] = pics.map((f) => {
+    photos.set(++nextId, f)
+    return { type: 'upload', attrs: { id: nextId } }
   })
+  const { $to } = editor.state.selection
+  if ($to.depth > 1 || editor.isActive('codeBlock'))
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+  const end = editor.state.selection.$to
+  if (end.parentOffset === end.parent.content.size) nodes.push({ type: 'paragraph' })
+  editor.chain().focus().insertContent(nodes).run()
+}
+function emoji(el: HTMLElement) {
+  picker.value?.open(el, (s) => {
+    if (busy.value) return
+    editor.view.dispatch(editor.state.tr.insertText(s))
+    editor.commands.focus()
+  })
+}
+function editLink() {
+  if (editor.isActive('link')) editor.commands.extendMarkRange('link')
+  link.value = editor.getAttributes('link').href || ''
+  const { from, to } = editor.state.selection
+  linkLabel.value = editor.state.doc.textBetween(from, to, ' ')
+  linkInvalid.value = false
+  linkOpen.value = true
+  nextTick(() => linkInput.value?.focus())
+}
+function saveLink() {
+  if (!validLink(link.value)) {
+    linkInvalid.value = true
+    return
+  }
+  const { from, to } = editor.state.selection
+  const text = linkLabel.value.trim() || link.value
+  const chain = editor.chain().focus()
+  if (editor.state.doc.textBetween(from, to, ' ') === text) chain.setLink({ href: link.value }).run()
+  else
+    chain
+      .insertContent({ type: 'text', text, marks: [{ type: 'link', attrs: { href: link.value } }] })
+      .run()
+  linkOpen.value = false
+}
+function closeLink(remove = false) {
+  linkOpen.value = false
+  if (remove) editor.commands.unsetLink()
+  editor.commands.focus()
 }
 defineExpose({
   quote(text: string) {
     if (busy.value) return
-    const first = blocks.value[0]
-    const prefix = '> ' + Array.from(text.replace(/\s+/g, ' ')).slice(0, 160).join('') + '\n'
-    if (Array.from(first.text + prefix).length > 4000) {
-      emit('error', Error('引用后超过 4000 字'))
-      return
-    }
-    first.text = prefix + first.text
-    focus(0, first.text.length)
+    const snippet = Array.from(text.replace(/\s+/g, ' ')).slice(0, 160).join('')
+    editor
+      .chain()
+      .insertContentAt(0, {
+        type: 'blockquote',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: snippet }] }],
+      })
+      .focus('end')
+      .run()
   },
 })
-function insert(pics: File[], index = active) {
-  if (!pics.length || busy.value) return
-  const list = blocks.value
-  if (pics.length + list.length > 10) {
-    emit('error', Error('一次最多添加 9 张图片'))
-    return
-  }
-  if (pics.some((f) => !['image/png', 'image/jpeg', 'image/gif'].includes(f.type))) {
-    emit('error', Error('只支持 PNG、JPEG 或 GIF'))
-    return
-  }
-  if (
-    list.reduce((s, b) => s + (b.file?.size || 0), 0) + pics.reduce((s, f) => s + f.size, 0) >
-    10485760
-  ) {
-    emit('error', Error('图文总大小不能超过 10 MiB'))
-    return
-  }
-  const t = area(index),
-    b = list[index]
-  const tail = b.text.slice(t?.selectionEnd ?? b.text.length)
-  const next = pics.map(() => ({ text: '' }) as Block)
-  const last = next[next.length - 1]
-  last.text = tail
-  last.file = b.file
-  last.url = b.url
-  b.text = b.text.slice(0, t?.selectionStart ?? b.text.length)
-  pics.forEach((file, i) => {
-    const target = i ? next[i - 1] : b
-    target.file = file
-    target.url = URL.createObjectURL(file)
-  })
-  list.splice(index + 1, 0, ...next)
-  focus(index + pics.length)
+function plain(nodes: JSONContent[]): string[] {
+  return nodes.map((n) => (n.type === 'hardBreak' ? '\n' : (n.text ?? plain(n.content || []).join(''))))
 }
-function remove(i: number) {
-  const list = blocks.value,
-    b = list[i],
-    pos = b.text.length
-  if (b.url) URL.revokeObjectURL(b.url)
-  const next = list.splice(i + 1, 1)[0]
-  b.text += next.text
-  b.file = next.file
-  b.url = next.url
-  focus(i, pos)
+// Preserve ordinary text messages, and send formatted blocks and images in document order.
+function payload(to: number) {
+  const content = editor.getJSON().content || []
+  const form = new FormData()
+  let chunk: JSONContent[] = [],
+    length = 0,
+    simple = ''
+  function flush() {
+    if (!chunk.length) return
+    const text = chunk.map((n) => plain(n.content || []).join('')).join('\n')
+    length += Array.from(text).length
+    const basic = chunk.every(
+      (n) => n.type === 'paragraph' && n.content?.every((c) => !c.marks?.length) !== false,
+    )
+    if (text.trim()) {
+      if (basic) {
+        form.append('text', text)
+        simple = text.trim()
+      } else form.append('rich', JSON.stringify({ type: 'doc', content: chunk }))
+    }
+    chunk = []
+  }
+  for (const n of content) {
+    if (n.type !== 'upload') {
+      chunk.push(n)
+      continue
+    }
+    flush()
+    const file = draft(to).photos.get(n.attrs!.id)
+    if (!file) throw Error('请重新添加图片')
+    form.append('image', file, 'image')
+  }
+  flush()
+  if (length > 4000) throw Error('最多输入 4000 字')
+  return simple && !hasImages.value
+    ? { path: 'send', data: { to, kind: 'text', body: simple } }
+    : { path: 'mixed/' + to, data: form }
 }
-function paste(e: ClipboardEvent, index: number) {
-  const pics = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
-  if (pics.length) {
-    e.preventDefault()
-    insert(pics, index)
-  }
-}
-function keydown(e: KeyboardEvent, i: number) {
-  if (e.isComposing) return
-  if (e.key === 'Enter' && !e.shiftKey && !hasImages.value) {
-    e.preventDefault()
-    void send()
-  }
-  if (e.key === 'Backspace' && i > 0 && area(i)?.selectionEnd === 0) {
-    e.preventDefault()
-    remove(i - 1)
-  }
+function lock(value: boolean) {
+  busy.value = value
+  if (!editor.isDestroyed) editor.setEditable(!value)
 }
 async function send() {
   if (!canSend.value || busy.value) return
-  const to = props.to,
-    list = blocks.value
-  if (list.reduce((s, b) => s + Array.from(b.text).length, 0) > 4000) {
-    emit('error', Error('最多输入 4000 字'))
-    return
-  }
-  busy.value = true
+  const to = props.to
   try {
-    let m: Msg
-    if (list.length === 1) m = await api<Msg>('send', { to, kind: 'text', body: list[0].text.trim() })
-    else {
-      const form = new FormData()
-      for (const b of list) {
-        if (b.text) form.append('text', b.text)
-        if (b.file) form.append('image', b.file, 'image')
-      }
-      m = await api<Msg>('mixed/' + to, form)
+    const { path, data } = payload(to)
+    lock(true)
+    const m = await api<Msg>(path, data)
+    drafts.delete(to)
+    if (to === props.to && !editor.isDestroyed) {
+      editor.destroy()
+      mount()
+      editor.commands.focus()
     }
-    for (const b of list) if (b.url) URL.revokeObjectURL(b.url)
-    drafts.value[to] = [{ text: '' }]
-    if (to === props.to) focus(0)
     emit('sent', m)
   } catch (e) {
     emit('error', e)
   } finally {
-    busy.value = false
+    lock(false)
   }
 }
 async function pick(e: Event, image: boolean) {
@@ -161,7 +341,7 @@ async function pick(e: Event, image: boolean) {
   }
   const f = chosen[0]
   if (!f || busy.value) return
-  busy.value = true
+  lock(true)
   try {
     const m = await api<Msg>('send', { to, kind: 'file', body: f.name, size: f.size })
     files.set(m.id, { file: f, to })
@@ -169,14 +349,43 @@ async function pick(e: Event, image: boolean) {
   } catch (e) {
     emit('error', e)
   } finally {
-    busy.value = false
+    lock(false)
   }
 }
 </script>
 <template>
   <div class="composer">
-    <div class="tools">
-      <button aria-label="发送图片" title="插入图片" :disabled="busy" @click="imageInput?.click()">
+    <div ref="host" class="draft" :class="{ blank: !canSend }"></div>
+    <div class="tools" role="toolbar" aria-label="文字格式">
+      <button
+        v-for="b in buttons"
+        :key="b.name"
+        :aria-label="b.label"
+        :title="b.label"
+        :aria-pressed="active.includes(b.name)"
+        :disabled="busy"
+        @mousedown.prevent
+        @click="b.run"
+      >
+        <component :is="b.icon" />
+      </button>
+      <span class="tool-rule"></span>
+      <button
+        aria-label="插入表情"
+        title="插入表情"
+        :disabled="busy"
+        @mousedown.prevent
+        @click="emoji($event.currentTarget as HTMLElement)"
+      >
+        <Smile />
+      </button>
+      <button
+        aria-label="发送图片"
+        title="插入图片"
+        :disabled="busy"
+        @mousedown.prevent
+        @click="imageInput?.click()"
+      >
         <ImagePlus />
       </button>
       <input
@@ -187,31 +396,47 @@ async function pick(e: Event, image: boolean) {
         multiple
         @change="pick($event, true)"
       />
-      <button aria-label="发送文件" title="发送文件" :disabled="busy" @click="fileInput?.click()">
+      <button
+        aria-label="发送文件"
+        title="发送文件"
+        :disabled="busy"
+        @mousedown.prevent
+        @click="fileInput?.click()"
+      >
         <Paperclip />
       </button>
       <input hidden ref="fileInput" type="file" @change="pick($event, false)" />
     </div>
-    <div ref="editor" class="draft" :class="{ illustrated: hasImages }">
-      <template v-for="(b, i) in blocks" :key="i">
-        <textarea
-          v-model="b.text"
-          :readonly="busy"
-          maxlength="4000"
-          :placeholder="!hasImages ? '输入消息…' : i === blocks.length - 1 ? '继续输入文字…' : ''"
-          @focus="active = i"
-          @keydown="keydown($event, i)"
-          @paste="paste($event, i)"
-        />
-        <div v-if="b.url" class="draft-pic">
-          <img :src="b.url" alt="待发送图片" />
-          <button :disabled="busy" aria-label="移除图片" @click="remove(i)"><X /></button>
-        </div>
-      </template>
-    </div>
     <div class="actions">
-      <small>{{ hasImages ? 'Enter 换行，点击发送图文' : 'Enter 发送，Shift + Enter 换行' }}</small>
+      <small>{{
+        multiline || hasImages ? 'Enter 换行，Ctrl + Enter 发送' : 'Enter 发送，Shift + Enter 换行'
+      }}</small>
       <button class="primary" :disabled="!canSend || busy" @click="send"><Send />发送</button>
+    </div>
+    <EmojiPicker ref="picker" />
+    <div class="shade" v-if="linkOpen" @click.self="closeLink()" @keydown.esc.stop="closeLink()">
+      <form class="panel link-dialog" role="dialog" aria-label="编辑链接" @submit.prevent="saveLink">
+        <header>
+          <h3>编辑链接</h3>
+          <button type="button" aria-label="关闭" @click="closeLink()"><X /></button>
+        </header>
+        <label
+          >显示文字<input v-model="linkLabel" placeholder="默认显示链接地址" maxlength="4000"
+        /></label>
+        <label
+          >链接地址<input
+            ref="linkInput"
+            v-model.trim="link"
+            placeholder="https://example.lan"
+            required
+            maxlength="2048"
+        /></label>
+        <small v-if="linkInvalid" role="alert">请填写完整的 http:// 或 https:// 地址</small>
+        <div class="panel-actions">
+          <button type="button" v-if="active.includes('link')" @click="closeLink(true)">移除链接</button
+          ><button type="button" @click="closeLink()">取消</button><button class="primary">确定</button>
+        </div>
+      </form>
     </div>
   </div>
 </template>

@@ -6,8 +6,11 @@
     "build": "vue-tsc --noEmit && vite build"
   },
   "dependencies": {
-    "vue": "3.5.22",
-    "lucide-vue-next": "0.544.0"
+    "@tiptap/core": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "lucide-vue-next": "0.544.0",
+    "vue": "3.5.22"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "6.0.1",

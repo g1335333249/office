@@ -35,8 +35,8 @@ test('private chat, receipts, images, RTC download and administration', async ({
   expect((await b.request.get(base + '/api/admin')).status()).toBe(403)
   await expect(b.locator('.person').filter({ hasText: '管理员' })).toHaveCount(0)
   await a.locator('.person').filter({ hasText: '王宁' }).click()
-  await a.locator('textarea').fill('收到请回复')
-  await a.locator('textarea').press('Enter')
+  await a.locator('.draft [contenteditable=true]').fill('收到请回复')
+  await a.locator('.draft [contenteditable=true]').press('Enter')
   await expect(a.locator('article footer')).toContainText('未读')
   await expect(b.locator('.admin-inbox em')).toHaveText('1')
   await b.bringToFront()
@@ -110,8 +110,8 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   const button = (page, name) => page.getByRole('button', { name, exact: true })
   const member = (page, name) => page.locator('.member').filter({ hasText: name })
   const send = async (page, body) => {
-    await page.locator('textarea').fill(body)
-    await page.locator('textarea').press('Enter')
+    await page.locator('.draft [contenteditable=true]').fill(body)
+    await page.locator('.draft [contenteditable=true]').press('Enter')
     await expect(page.locator('article').getByText(body, { exact: true })).toBeVisible()
   }
   for (const [username, name] of [
@@ -144,6 +144,7 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await expect(group(c)).toBeVisible()
   expect(await (await get(c, 'chat/-' + id)).json()).toEqual([])
   expect((await get(c, 'readers/' + old.id)).status()).toBe(404)
+  expect((await post(c, 'reaction', { id: old.id, emoji: '👍', active: true })).status()).toBe(404)
   await send(a, '周五例会')
   const msg = a.locator('article').filter({ hasText: '周五例会' })
   await expect(msg).toContainText('2 人未读')
@@ -162,6 +163,20 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await button(a, '关闭').click()
   await expect(msg).toContainText('全部已读')
   await expect(c).toHaveTitle('蓝信 · LanChat')
+  for (const p of [b, c]) {
+    await p.bringToFront()
+    await p
+      .locator('article')
+      .filter({ hasText: '周五例会' })
+      .getByRole('button', { name: '表情回应' })
+      .click()
+    await p.locator('.emoji-picker').getByText('👍').click()
+  }
+  await expect(msg.locator('.reaction-row')).toContainText('2')
+  await expect(msg.locator('.reaction-row button')).toHaveAttribute('title', /孙岚.*林远/)
+  await c.locator('.reaction-row button').click()
+  await expect(msg.locator('.reaction-row')).toContainText('1')
+  await expect(c).toHaveTitle('蓝信 · LanChat')
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
@@ -170,7 +185,8 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
     .locator('input[type=file]')
     .first()
     .setInputFiles({ name: 'group.png', mimeType: 'image/png', buffer: png })
-  await a.locator('textarea').last().fill('群聊图片说明')
+  await a.locator('.draft [contenteditable=true]').press('Control+End')
+  await a.keyboard.insertText('群聊图片说明')
   await button(a, '发送').click()
   await expect(c.locator('article').filter({ hasText: '群聊图片说明' }).locator('img')).toBeVisible()
   const image = c.locator('article img')
@@ -201,6 +217,7 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   expect((await get(c, 'groups/' + id)).status()).toBe(403)
   expect((await get(c, 'readers/' + message.id)).status()).toBe(404)
   expect((await c.request.get(base + url)).status()).toBe(404)
+  expect((await post(c, 'reaction', { id: message.id, emoji: '👍', active: true })).status()).toBe(404)
   expect((await post(c, 'send', { to: -id, kind: 'text', body: 'blocked' })).status()).toBe(403)
   expect((await (await get(a, 'readers/' + message.id)).json()).length).toBe(2)
   expect((await change(b, 'invite', { users: [target] })).ok()).toBeTruthy()
@@ -282,8 +299,9 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
   await expect(c.locator('.person').filter({ hasText: '陆三' })).toBeVisible()
   await b.locator('.person').filter({ hasText: '管理员' }).click()
   await c.locator('.person').filter({ hasText: '陆三' }).click()
-  await c.locator('textarea').fill('图片前')
-  await c.locator('textarea').evaluate(
+  await c.locator('.draft [contenteditable=true]').fill('图片前')
+  await c.locator('.draft [contenteditable=true]').press('Control+End')
+  await c.locator('.draft [contenteditable=true]').evaluate(
     (t, data) => {
       const dt = new DataTransfer()
       dt.items.add(new File([new Uint8Array(data)], 'paste.png', { type: 'image/png' }))
@@ -292,8 +310,10 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
     [...png],
   )
   await expect(c.getByAltText('待发送图片')).toBeVisible()
-  await c.locator('textarea').last().fill('图片后')
-  await c.locator('textarea').last().press('Enter')
+  await c.locator('.draft [contenteditable=true]').press('Control+End')
+  await button(c, '加粗').click()
+  await c.keyboard.insertText('图片后')
+  await c.locator('.draft [contenteditable=true]').last().press('Enter')
   await expect(c.locator('article')).toHaveCount(0)
   await button(c, '发送').click()
   await expect.poll(() => b.evaluate(() => window.lastNotice)).toContain('LanChat:event:')
@@ -304,7 +324,7 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
   const article = b.locator('article')
   await expect(article).toHaveCount(1)
   await expect(article).toContainText('图片前')
-  await expect(article).toContainText('图片后')
+  await expect(article.locator('strong')).toContainText('图片后')
   await expect(article.locator('img')).toBeVisible()
   const path = await article.locator('img').getAttribute('src')
   expect((await a.request.get(base + path)).status()).toBe(404)
@@ -317,7 +337,7 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
   await b.keyboard.press('Escape')
   await b.locator('.mixed').click({ button: 'right' })
   await b.getByRole('menuitem', { name: '引用回复' }).click()
-  await expect(b.locator('textarea')).toHaveValue(/图片前.*图片后/)
+  await expect(b.locator('.draft [contenteditable=true]')).toContainText(/图片前.*图片后/)
   const contact = b.locator('.person').filter({ hasText: '辛二' })
   await contact.click({ button: 'right' })
   await b.getByRole('menuitem', { name: '置顶会话' }).click()
@@ -400,4 +420,81 @@ test('desktop release, optional install, enforcement and browser recovery', asyn
   await button(d, '重新检查').click()
   await expect(d.getByText('已连接', { exact: true })).toBeVisible()
   expect((await d.request.get(base + '/api/update/windows')).status()).toBe(204)
+})
+
+test('rich chat, links, lists and persistent private reactions', async ({ browser }) => {
+  test.setTimeout(90000)
+  const a = await browser.newPage(),
+    b = await browser.newPage(),
+    other = await browser.newPage()
+  await login(a, 'admin')
+  await login(b, 'li')
+  await login(other, 'sun')
+  await a.bringToFront()
+  await a.locator('.person').filter({ hasText: '李青' }).click()
+  const box = a.locator('.draft [contenteditable=true]')
+  const click = (name) => a.getByRole('button', { name, exact: true }).click()
+  await box.fill('评审意见')
+  await box.press('Control+a')
+  for (const label of ['加粗', '删除线', '斜体', '下划线']) await click(label)
+  await click('发送')
+  await expect(a.locator('article strong')).toContainText('评审意见')
+  await b.locator('.person').filter({ hasText: '管理员' }).click()
+  const msg = b.locator('article').filter({ hasText: '评审意见' })
+  for (const tag of ['strong', 's', 'i', 'u']) await expect(msg.locator(tag)).toHaveText('评审意见')
+  await b.bringToFront()
+  await msg.click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '表情回应' }).click()
+  await b.locator('.emoji-picker').getByText('❤️').click()
+  await expect(a.locator('.reaction-row button')).toContainText('❤️')
+  await b.reload()
+  await b.locator('.person').filter({ hasText: '管理员' }).click()
+  await expect(msg.locator('.reaction-row button')).toHaveAttribute('aria-pressed', 'true')
+  const last = (await (await b.request.get(base + '/api/chat/1')).json())[0]
+  expect(
+    (
+      await other.request.post(base + '/api/reaction', {
+        headers,
+        data: { id: last.id, active: true, emoji: '👍' },
+      })
+    ).status(),
+  ).toBe(404)
+  expect(
+    (
+      await b.request.post(base + '/api/reaction', {
+        headers,
+        data: { id: last.id, active: true, emoji: 'invalid' },
+      })
+    ).status(),
+  ).toBe(400)
+  await msg.locator('.reaction-row button').click()
+  await expect(a.locator('.reaction-row')).toHaveCount(0)
+  await a.bringToFront()
+  for (const [button, tag] of [
+    ['有序列表', 'ol li'],
+    ['无序列表', 'ul li'],
+    ['引用', 'blockquote'],
+    ['行内代码', 'code'],
+    ['代码块', 'pre'],
+  ]) {
+    await box.fill('测试' + button)
+    await box.press('Control+a')
+    await click(button)
+    await click('发送')
+    await expect(b.locator('article ' + tag).last()).toHaveText('测试' + button)
+  }
+  await click('链接')
+  await a.getByLabel('显示文字').fill('内部文档')
+  await a.getByLabel('链接地址').fill('javascript:alert(1)')
+  await click('确定')
+  await expect(a.getByRole('alert')).toBeVisible()
+  await a.getByLabel('链接地址').fill('https://docs.lan/test')
+  await click('确定')
+  await click('发送')
+  await expect(b.locator('article a')).toHaveAttribute('href', 'https://docs.lan/test')
+  await click('插入表情')
+  await a.locator('.emoji-picker').getByText('🎉').click()
+  await expect(box).toContainText('🎉')
+  await click('发送')
+  await expect(b.locator('article').last()).toContainText('🎉')
 })

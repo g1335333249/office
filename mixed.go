@@ -15,8 +15,9 @@ import (
 // Store only server-generated image keys, in the same order as the draft.
 // All parts share a message ID, a membership snapshot and a read receipt.
 type segment struct {
-	Text  string `json:"text,omitempty"`
-	Image string `json:"image,omitempty"`
+	Doc   *richNode `json:"doc,omitempty"`
+	Text  string    `json:"text,omitempty"`
+	Image string    `json:"image,omitempty"`
 }
 
 func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
@@ -38,6 +39,7 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 		}
 	}()
 	chars := 0
+	rich := false
 	for {
 		part, e := reader.NextPart()
 		if e == io.EOF {
@@ -48,6 +50,23 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 			return
 		}
 		switch part.FormName() {
+		case "rich":
+			raw, err := io.ReadAll(io.LimitReader(part, 65536))
+			var doc richNode
+			if err != nil || len(raw) >= 65536 || !utf8.Valid(raw) || json.Unmarshal(raw, &doc) != nil {
+				reject(w, 400, "格式过于复杂，请精简后发送")
+				return
+			}
+			text, valid := richText(&doc)
+			chars += utf8.RuneCountInString(text)
+			if !valid || chars > 4000 {
+				reject(w, 400, "请检查文字格式、链接和字数（最多 4000 字）")
+				return
+			}
+			if strings.TrimSpace(text) != "" {
+				parts = append(parts, segment{Text: text, Doc: &doc})
+				rich = true
+			}
 		case "text":
 			b, e := io.ReadAll(io.LimitReader(part, 16001))
 			chars += utf8.RuneCount(b)
@@ -86,7 +105,7 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 			return
 		}
 	}
-	if len(paths) == 0 {
+	if len(paths) == 0 && !rich {
 		reject(w, 400, "请添加图片")
 		return
 	}
@@ -94,8 +113,12 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 	if failed(w, e) {
 		return
 	}
+	if len(raw) > 65535 {
+		reject(w, 400, "格式过于复杂，请精简后发送")
+		return
+	}
 	m := message{From: u.ID, To: pathID(r), Kind: "mixed", Body: string(raw), Size: size}
-	if len(parts) == 1 {
+	if len(parts) == 1 && parts[0].Image != "" {
 		m.Kind = "image"
 		m.Body = parts[0].Image
 	}

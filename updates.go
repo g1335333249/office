@@ -11,7 +11,7 @@ import (
 )
 
 // Set by the release workflow at build time.
-var serverVersion = "0.4.0"
+var serverVersion = "0.5.0"
 
 type release struct {
 	Version string `json:"version"`

@@ -2,6 +2,7 @@
 import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import {
   MessagesSquare,
+  SmilePlus,
   Pin,
   DownloadCloud,
   UsersRound,
@@ -19,8 +20,9 @@ import {
   MessageCircleMore,
 } from 'lucide-vue-next'
 import { checkUpdates, promptOpen, appVersion, available } from './updates'
+import EmojiPicker from './EmojiPicker.vue'
 import ChatMenu from './ChatMenu.vue'
-import { api, installed, bytes, time, type Msg, type Person } from './api'
+import { api, installed, bytes, time, type Msg, type ReactionUpdate, type Person } from './api'
 import { progress, files, signaling, signal, download, cancel } from './transfer'
 import Avatar from './Avatar.vue'
 import AvatarEdit from './AvatarEdit.vue'
@@ -126,14 +128,59 @@ function personMenu(e: MouseEvent, p: Person) {
   else items.push(['复制账号', () => copyText(p.username)])
   menu.value?.open(e, items)
 }
+const reactions = ref<InstanceType<typeof EmojiPicker>>()
+const pending = ref(new Set<number>())
+function updateReactions(change: ReactionUpdate) {
+  const m = messages.value.find((x) => x.id === change.id)
+  if (m && (change.reactionVersion || 0) > (m.reactionVersion || 0)) {
+    m.reactions = change.reactions
+    m.reactionVersion = change.reactionVersion
+  }
+}
+function badges(m: Msg) {
+  const groups = new Map<string, { emoji: string; names: string[]; mine: boolean }>()
+  for (const r of m.reactions || []) {
+    const g = groups.get(r.emoji) || { emoji: r.emoji, names: [] as string[], mine: false }
+    g.names.push(r.name)
+    if (r.user === me.value?.id) g.mine = true
+    groups.set(r.emoji, g)
+  }
+  return Array.from(groups.values())
+}
+async function react(m: Msg, emoji: string) {
+  if (pending.value.has(m.id)) return
+  pending.value.add(m.id)
+  try {
+    const active = !m.reactions?.some((r) => r.emoji === emoji && r.user === me.value?.id)
+    updateReactions(await api<ReactionUpdate>('reaction', { id: m.id, emoji, active }))
+  } catch (e) {
+    warn(e)
+  } finally {
+    pending.value.delete(m.id)
+  }
+}
+function showReactions(el: HTMLElement, m: Msg) {
+  reactions.value?.open(
+    el,
+    (s) => react(m, s),
+    badges(m)
+      .filter((g) => g.mine)
+      .map((g) => g.emoji),
+  )
+}
+watch(selected, () => reactions.value?.close())
 function messageMenu(e: MouseEvent, m: Msg) {
   const items: Action[] = []
   const root = e.currentTarget as HTMLElement
+  items.push(['表情回应', () => showReactions(root.querySelector<HTMLElement>('.react-action')!, m)])
   const img =
     (e.target as HTMLElement).closest('.photo')?.querySelector('img') || root.querySelector('img')
   const text =
     m.kind === 'mixed'
-      ? root.querySelector('.mixed')?.textContent?.trim() || ''
+      ? (JSON.parse(m.body) as { text?: string }[])
+          .map((p) => p.text)
+          .filter(Boolean)
+          .join('\n')
       : m.kind === 'image'
         ? ''
         : m.body
@@ -206,6 +253,10 @@ function merge(list: Msg[]) {
   const byId = new Map(messages.value.map((m) => [m.id, m]))
   for (const m of list) {
     const old = byId.get(m.id)
+    if (old && (old.reactionVersion || 0) > (m.reactionVersion || 0)) {
+      m.reactions = old.reactions
+      m.reactionVersion = old.reactionVersion
+    }
     if (old) m.read = Math.max(old.read, m.read)
     if (old?.seen && !m.seen) m.seen = old.seen
     byId.set(m.id, m)
@@ -302,6 +353,7 @@ function connect() {
       if (groupPanel.value === -e.to) revision.value++
       void sync()
     }
+    if (e.type === 'reaction') updateReactions(e.reaction)
     if (e.type === 'message') receive(e.message)
     if (e.type === 'seen') {
       for (const m of messages.value) {
@@ -436,6 +488,7 @@ onMounted(async () => {
 })
 </script>
 <template>
+  <EmojiPicker ref="reactions" />
   <ChatMenu ref="menu" />
   <div v-if="notice" class="notice" role="alert">{{ notice }}</div>
   <div v-if="!ready" class="empty">正在连接…</div>
@@ -634,7 +687,28 @@ onMounted(async () => {
                 files.has(m.id) ? '请保持此窗口打开，供对方下载' : '本次会话中不可用，请重新发送'
               }}</small>
             </div>
+            <div class="reaction-row" v-if="m.reactions?.length">
+              <button
+                v-for="g in badges(m)"
+                :key="g.emoji"
+                :aria-pressed="g.mine"
+                :disabled="pending.has(m.id)"
+                :title="g.names.join('、')"
+                @click="react(m, g.emoji)"
+              >
+                {{ g.emoji }} <span>{{ g.names.length }}</span>
+              </button>
+            </div>
             <footer>
+              <button
+                aria-label="表情回应"
+                title="表情回应"
+                class="react-action"
+                :disabled="pending.has(m.id)"
+                @click="showReactions($event.currentTarget as HTMLElement, m)"
+              >
+                <SmilePlus />
+              </button>
               {{ time(m.at) }}
               <button v-if="m.to < 0" class="receipt" @click="receipt = m" aria-label="查看回执">
                 <CheckCheck v-if="m.from === me.id && m.read === m.total" />

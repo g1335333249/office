@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { api, installed } from './api'
 export type Policy = { version: string; url: string; force: boolean; server: string }
-export const appVersion = import.meta.env.VITE_APP_VERSION || '0.4.0'
+export const appVersion = import.meta.env.VITE_APP_VERSION || '0.5.0'
 export const policy = ref<Policy>(),
   checked = ref(!installed),
   promptOpen = ref(false),

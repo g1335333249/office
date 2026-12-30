@@ -134,7 +134,7 @@ func (a *app) routes() http.Handler {
 		"GET /api/readers/{id}": a.readers,
 		"GET /api/me":           func(w http.ResponseWriter, r *http.Request, u user) { out(w, u) },
 		"POST /api/logout":      a.logout, "GET /api/people": a.people, "GET /api/chat/{id}": a.history,
-		"POST /api/send": a.send, "POST /api/image/{id}": a.upload, "GET /api/image/{id}": a.image,
+		"POST /api/reaction": a.react, "POST /api/send": a.send, "POST /api/image/{id}": a.upload, "GET /api/image/{id}": a.image,
 		"POST /api/read": a.read, "GET /api/ws": a.socket,
 		"GET /api/admin": a.dashboard, "POST /api/admin/create": a.create, "POST /api/admin/toggle": a.toggle,
 	} {
