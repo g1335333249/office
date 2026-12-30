@@ -63,7 +63,7 @@
 
 | 制品 | 用途 |
 | --- | --- |
-| LanChat-vX.Y.N-Docker-linux-amd64 | 离线镜像、校验文件、Compose、配置模板和本说明 |
+| LanChat-vX.Y.N-Docker-linux-amd64 | 离线镜像、校验文件、update.sh、Compose、配置模板和本说明 |
 | LanChat-vX.Y.N-Windows-x64 | NSIS 安装程序、更新签名（main）和独立 EXE，目标电脑需提前安装 Microsoft Edge WebView2 Runtime |
 | LanChat-vX.Y.N-Web | 同版本静态网页。镜像已内置，通常不需要另外部署 |
 
@@ -72,12 +72,10 @@
 ## 首次部署
 
 1. 在现有 MySQL 8 上创建专用空库和专用账号，字符集使用 utf8mb4。账号只授权此库，需要 SELECT、INSERT、UPDATE、DELETE、CREATE、INDEX、REFERENCES、ALTER。升级前确认账号具备 ALTER 权限。建议限制账号允许连接的来源。不要使用其他系统的业务库。
-2. 解压 Docker 制品，在解压目录执行下列命令。镜像和前端均已构建好。
+2. 在 Linux amd64 服务器上解压 Docker 制品，在解压目录执行下列命令。需要 Bash、GNU coreutils、awk 和带有 `up --wait --wait-timeout` 的 Docker Compose 插件。已有部署请直接看下方升级步骤。
 
 ```sh
-sha256sum -c SHA256SUMS
-docker load -i "lanchat-v$(cat VERSION)-linux-amd64.tar.gz"
-cp .env.example .env
+cp -n .env.example .env
 chmod 600 .env
 ```
 
@@ -95,7 +93,7 @@ chmod 600 .env
 4. 启动并检查日志。
 
 ```sh
-docker compose up -d
+bash ./update.sh
 docker compose ps
 docker compose logs --tail=100 lanchat
 ```
@@ -118,12 +116,26 @@ location / {
 
 ## 升级与自动 SQL 迁移
 
-升级前备份专用数据库和 Docker 卷 `lanchat-data`，保留旧镜像。将新版部署包解压到单独目录，核对配置变更，在原 Compose 项目目录载入新镜像并更新 Compose 配置，保留原有 .env 和数据卷。
+升级前备份专用数据库和 Docker 卷 `lanchat-data`，保留旧镜像。将新版 ZIP 解压到单独目录，核对新版配置模板和 Compose 的变化。假设新版解压到 `/tmp/lanchat-new`，原部署目录为 `/opt/lanchat`，执行以下命令。如果首次部署时用过 `-p`，请先把 `COMPOSE_PROJECT_NAME` 设为相同的项目名。
 
 ```sh
-(cd /path/to/new && sha256sum -c SHA256SUMS && docker load -i "lanchat-v$(cat VERSION)-linux-amd64.tar.gz")
-docker compose up -d --force-recreate
+bash /tmp/lanchat-new/update.sh /opt/lanchat
+cd /opt/lanchat
 docker compose logs --tail=100 lanchat
+```
+
+脚本从自身所在的目录读取 `VERSION`、`SHA256SUMS` 和对应版本的镜像，从指定的部署目录读取原有的 `.env` 和 `compose.yaml`，不覆盖配置。省略目录参数时，两者都使用脚本所在目录。缺少、无法读取或空的 `.env` 会在调用 Docker 前终止更新。
+
+新版 ZIP 只需解压一次，内层是单标签的 `.tar`。脚本校验 SHA-256、检查 Compose 配置、离线导入并核对镜像平台及版本，再添加版本标签并仅重建 `lanchat`，等待健康检查。重建会短暂中断连接。若启动失败，请检查日志和迁移结果，脚本不会自动回滚数据库。
+
+导入时每 10 秒提示一次。默认等待 180 秒，慢速磁盘可用 `LOAD_TIMEOUT=600 bash /tmp/lanchat-new/update.sh /opt/lanchat`。导入超时只会终止本次客户端等待，服务不会重建。请先检查守护进程是否仍在导入，避免同时发起多次加载。可在解压目录执行以下检查（旧版 `.tar.gz` 同样适用）。
+
+```sh
+sha256sum -c SHA256SUMS
+timeout 15s docker info
+df -h
+df -i
+journalctl -u docker -u containerd --since '15 minutes ago' --no-pager | tail -100
 ```
 
 - SQL 编译进服务端。在 `migrations/` 下新增如 `0009_next_change.sql` 的四位递增编号脚本，采用 UTF-8、LF 换行。支持多条 MySQL 语句，不支持命令行客户端的 DELIMITER、SOURCE 等指令。不要修改、删除或在历史版本间插入已发布脚本。

@@ -65,19 +65,24 @@ jobs:
         run: docker logs ci || true
       - name: Package deployment kit
         run: |
+          set -euo pipefail
           mkdir -p kit web-dist
           docker cp ci:/web/. web-dist/
           printf '%s\n' "$APP_VERSION" | tee kit/VERSION web-dist/VERSION
-          docker save lanchat:offline "lanchat:$APP_VERSION" | gzip -1 > "kit/lanchat-v${APP_VERSION}-linux-amd64.tar.gz"
-          cp compose.yaml .env.example README.md kit/
-          cd kit && sha256sum *.tar.gz > SHA256SUMS
+          docker image save -o "kit/lanchat-v${APP_VERSION}-linux-amd64.tar" lanchat:offline
+          cp update.sh compose.yaml .env.example README.md kit/
+          cd kit && sha256sum *.tar > SHA256SUMS
+      - name: Load the packaged image on Docker 29.3.1
+        run: bash tests/docker-load.sh kit
+      - name: Verify offline install, update and failure handling
+        run: bash tests/update.sh kit
       - uses: actions/upload-artifact@v4
         with:
           name: LanChat-v${{ env.APP_VERSION }}-Docker-linux-amd64
           path: kit/
           include-hidden-files: true
           if-no-files-found: error
-          compression-level: 0
+          compression-level: 6
       - uses: actions/upload-artifact@v4
         with:
           name: LanChat-v${{ env.APP_VERSION }}-Web
