@@ -26,8 +26,8 @@ func (a *app) groupList(uid int) ([]person, error) {
 	rows, err := a.db.Query(`SELECT -c.id,c.title,
  (SELECT COUNT(*) FROM members z WHERE z.conversation_id=c.id),
  (SELECT COUNT(*) FROM receipts r JOIN messages x ON x.id=r.message_id
-  WHERE x.conversation_id=c.id AND r.user_id=b.user_id AND r.seen IS NULL AND x.id>b.joined_after),
- COALESCE(CASE m.kind WHEN 'mixed' THEN IF(m.size=0, LEFT(JSON_UNQUOTE(JSON_EXTRACT(m.body,'$[0].text')),60), '[图文]') WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
+  WHERE x.conversation_id=c.id AND x.kind<>'recalled' AND r.user_id=b.user_id AND r.seen IS NULL AND x.id>b.joined_after),
+ COALESCE(CASE m.kind WHEN 'recalled' THEN '[消息已撤回]' WHEN 'mixed' THEN IF(m.size=0, LEFT(JSON_UNQUOTE(JSON_EXTRACT(m.body,'$[0].text')),60), '[图文]') WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
  COALESCE(m.created,0)
  FROM members b JOIN conversations c ON c.id=b.conversation_id
  LEFT JOIN messages m ON m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=c.id AND id>b.joined_after)
@@ -264,7 +264,7 @@ func (a *app) readers(w http.ResponseWriter, r *http.Request, u user) {
  FROM messages m JOIN conversations c ON c.id=m.conversation_id AND c.kind='group'
  JOIN members b ON b.conversation_id=c.id AND b.user_id=? AND m.id>b.joined_after
  JOIN receipts r ON r.message_id=m.id JOIN users u ON u.id=r.user_id
- WHERE m.id=? ORDER BY r.seen DESC,u.id`, u.ID, pathID(r))
+ WHERE m.id=? AND m.kind<>'recalled' ORDER BY r.seen DESC,u.id`, u.ID, pathID(r))
 	if failed(w, err) {
 		return
 	}
@@ -290,7 +290,7 @@ func (a *app) readers(w http.ResponseWriter, r *http.Request, u user) {
 func (a *app) groupHistory(w http.ResponseWriter, u user, gid int, before int64) {
 	rows, err := a.db.Query(`SELECT m.id,m.sender,u.display_name,m.kind,m.body,m.size,m.created,
  COALESCE(r.seen,0),(SELECT COUNT(*) FROM receipts WHERE message_id=m.id),
- (SELECT COUNT(seen) FROM receipts WHERE message_id=m.id),COALESCE(m.reply_to,0)
+ (SELECT COUNT(seen) FROM receipts WHERE message_id=m.id),COALESCE(m.reply_to,0),m.revision,m.forwarded
  FROM members b JOIN conversations c ON c.id=b.conversation_id AND c.kind='group'
  JOIN messages m ON m.conversation_id=c.id AND m.id>b.joined_after
  JOIN users u ON u.id=m.sender LEFT JOIN receipts r ON r.message_id=m.id AND r.user_id=b.user_id
@@ -302,7 +302,7 @@ func (a *app) groupHistory(w http.ResponseWriter, u user, gid int, before int64)
 	list := []message{}
 	for rows.Next() {
 		m := message{To: -gid}
-		if failed(w, rows.Scan(&m.ID, &m.From, &m.Author, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.Total, &m.Read, &m.replyTo)) {
+		if failed(w, rows.Scan(&m.ID, &m.From, &m.Author, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.Total, &m.Read, &m.replyTo, &m.Revision, &m.Forwarded)) {
 			return
 		}
 		list = append(list, m)

@@ -9,7 +9,7 @@ const parts = computed(
   () => JSON.parse(props.message.body) as { text?: string; image?: string; doc?: JSONContent }[],
 )
 function image(i: number) {
-  return '/api/image/' + props.message.id + '?part=' + i
+  return '/api/image/' + props.message.id + '?part=' + i + '&v=' + props.message.revision
 }
 </script>
 <template>

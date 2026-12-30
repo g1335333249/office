@@ -1187,3 +1187,65 @@ article.highlighted > .file,
 article.highlighted > .photo {
   box-shadow: 0 0 0 2px #f0c567;
 }
+.recalled {
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 14px;
+  border-radius: 15px;
+  background: #f5f7fa;
+  overflow-wrap: anywhere;
+}
+.forward-panel,
+.edit-panel {
+  overflow: auto;
+}
+.forward-list {
+  min-height: 110px;
+  max-height: 40dvh;
+  overflow: auto;
+}
+.forward-list .member {
+  padding: 8px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.forward-list .member:hover {
+  background: #f3f7fc;
+}
+.forward-list .member:has(input:checked) {
+  background: #eaf2ff;
+}
+.forward-list input {
+  accent-color: var(--blue);
+}
+.forward-list .grow {
+  overflow-wrap: anywhere;
+}
+.forward-preview {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #53657e;
+  border-radius: 8px;
+  background: #f2f5fa;
+  padding: 12px;
+}
+.forward-preview span {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.edit-panel {
+  width: min(670px, calc(100vw - 28px));
+}
+.edit-panel .composer {
+  margin: 0;
+}
+.edit-panel .draft .ProseMirror {
+  min-height: 125px;
+}
+.chat-menu button.danger {
+  color: #c34545;
+}

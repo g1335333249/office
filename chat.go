@@ -25,8 +25,11 @@ type person struct {
 	At     int64  `json:"at"`
 }
 type message struct {
-	replyTo int64
-	Reply   *replyPreview `json:"reply,omitempty"`
+	source    *forwardRequest
+	Revision  int  `json:"revision"`
+	Forwarded bool `json:"forwarded,omitempty"`
+	replyTo   int64
+	Reply     *replyPreview `json:"reply,omitempty"`
 	reactionState
 	Author string `json:"author,omitempty"`
 	Total  int    `json:"total"`
@@ -44,8 +47,8 @@ type message struct {
 func dm(i, j int) string { return fmt.Sprintf("%d:%d", min(i, j), max(i, j)) }
 func (a *app) people(w http.ResponseWriter, r *http.Request, u user) {
 	rows, err := a.db.Query(`SELECT `+cols+`,
- (SELECT COUNT(*) FROM receipts r JOIN messages x ON r.message_id=x.id WHERE x.conversation_id=c.id AND r.user_id=? AND r.seen IS NULL),
- COALESCE(CASE m.kind WHEN 'mixed' THEN IF(m.size=0, LEFT(JSON_UNQUOTE(JSON_EXTRACT(m.body,'$[0].text')),60), '[图文]') WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
+ (SELECT COUNT(*) FROM receipts r JOIN messages x ON r.message_id=x.id WHERE x.conversation_id=c.id AND x.kind<>'recalled' AND r.user_id=? AND r.seen IS NULL),
+ COALESCE(CASE m.kind WHEN 'recalled' THEN '[消息已撤回]' WHEN 'mixed' THEN IF(m.size=0, LEFT(JSON_UNQUOTE(JSON_EXTRACT(m.body,'$[0].text')),60), '[图文]') WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
  COALESCE(m.created,0)
  FROM users u LEFT JOIN conversations c ON c.dm_key=CONCAT(LEAST(?,u.id),':',GREATEST(?,u.id))
  LEFT JOIN messages m ON m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=c.id)
@@ -79,7 +82,7 @@ func (a *app) history(w http.ResponseWriter, r *http.Request, u user) {
 		a.groupHistory(w, u, -id, before)
 		return
 	}
-	rows, err := a.db.Query(`SELECT m.id,m.sender,r.user_id,m.kind,m.body,m.size,m.created,COALESCE(r.seen,0),COALESCE(m.reply_to,0)
+	rows, err := a.db.Query(`SELECT m.id,m.sender,r.user_id,m.kind,m.body,m.size,m.created,COALESCE(r.seen,0),COALESCE(m.reply_to,0),m.revision,m.forwarded
  FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN receipts r ON r.message_id=m.id
  WHERE c.dm_key=? AND m.id<? ORDER BY m.id DESC LIMIT 60`, dm(id, u.ID), before)
 	if failed(w, err) {
@@ -89,7 +92,7 @@ func (a *app) history(w http.ResponseWriter, r *http.Request, u user) {
 	ms := []message{}
 	for rows.Next() {
 		var m message
-		if failed(w, rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.replyTo)) {
+		if failed(w, rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.replyTo, &m.Revision, &m.Forwarded)) {
 			return
 		}
 		ms = append(ms, m)
@@ -169,11 +172,14 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 			return false
 		}
 	}
+	if m.source != nil && !m.copyForward(w, tx) {
+		return false
+	}
 	if !m.resolveReply(w, tx, cid) {
 		return false
 	}
 	m.At = time.Now().UnixMilli()
-	res, err := tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created,reply_to) VALUES(?,?,?,?,?,?,NULLIF(?,0))", cid, m.From, m.Kind, m.Body, m.Size, m.At, m.replyTo)
+	res, err := tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created,reply_to,forwarded) VALUES(?,?,?,?,?,?,NULLIF(?,0),?)", cid, m.From, m.Kind, m.Body, m.Size, m.At, m.replyTo, m.Forwarded)
 	if failed(w, err) {
 		return false
 	}
@@ -233,7 +239,7 @@ func (a *app) read(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	rows, err := tx.Query(`SELECT r.message_id,m.sender FROM receipts r JOIN messages m ON m.id=r.message_id
  JOIN conversations c ON c.id=m.conversation_id JOIN members b ON b.conversation_id=c.id AND b.user_id=r.user_id
- WHERE r.user_id=? AND r.seen IS NULL AND m.id>b.joined_after AND r.message_id IN (`+placeholders(len(in.IDs))+") AND "+clause+" ORDER BY r.message_id FOR UPDATE", args...)
+ WHERE r.user_id=? AND r.seen IS NULL AND m.kind<>'recalled' AND m.id>b.joined_after AND r.message_id IN (`+placeholders(len(in.IDs))+") AND "+clause+" ORDER BY r.message_id FOR UPDATE", args...)
 	if failed(w, err) {
 		return
 	}

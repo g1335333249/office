@@ -15,14 +15,17 @@ type recipient struct {
 
 // Only the server populates previews. An empty preview means the source is outside the viewer's history.
 type replyPreview struct {
-	ID     int64  `json:"id"`
-	Author string `json:"author,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	Text   string `json:"text,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	ID       int64  `json:"id"`
+	Author   string `json:"author,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Text     string `json:"text,omitempty"`
 }
 
 func summarize(id int64, author, kind, body string) *replyPreview {
 	switch kind {
+	case "recalled":
+		return &replyPreview{ID: id, Kind: kind, Text: "原消息已撤回"}
 	case "image":
 		body = "[图片]"
 	case "mixed":
@@ -50,11 +53,12 @@ func (m *message) resolveReply(w http.ResponseWriter, tx *sql.Tx, cid int64) boo
 	if m.replyTo == 0 {
 		return true
 	}
+	var revision int
 	var name, kind, body string
-	err := tx.QueryRow(`SELECT u.display_name,m.kind,m.body FROM messages m
+	err := tx.QueryRow(`SELECT u.display_name,m.kind,m.body,m.revision FROM messages m
  JOIN users u ON u.id=m.sender
  JOIN members b ON b.conversation_id=m.conversation_id AND b.user_id=?
- WHERE m.id=? AND m.conversation_id=? AND m.id>b.joined_after`, m.From, m.replyTo, cid).Scan(&name, &kind, &body)
+ WHERE m.id=? AND m.conversation_id=? AND m.id>b.joined_after FOR SHARE`, m.From, m.replyTo, cid).Scan(&name, &kind, &body, &revision)
 	if err == sql.ErrNoRows {
 		reject(w, 404, "无法引用该消息，请取消引用后重试")
 		return false
@@ -63,6 +67,7 @@ func (m *message) resolveReply(w http.ResponseWriter, tx *sql.Tx, cid int64) boo
 		return false
 	}
 	m.Reply = summarize(m.replyTo, name, kind, body)
+	m.Reply.Revision = revision
 	return true
 }
 
@@ -81,7 +86,7 @@ func (a *app) loadReplies(uid int, list []message) error {
 		return nil
 	}
 	// Both the reply and its source must belong to this viewer's current membership.
-	rows, err := a.db.Query(`SELECT r.id,m.id,u.display_name,m.kind,m.body FROM messages r
+	rows, err := a.db.Query(`SELECT r.id,m.id,u.display_name,m.kind,m.body,m.revision FROM messages r
  JOIN messages m ON m.id=r.reply_to AND m.conversation_id=r.conversation_id
  JOIN users u ON u.id=m.sender
  JOIN members b ON b.conversation_id=m.conversation_id
@@ -92,11 +97,13 @@ func (a *app) loadReplies(uid int, list []message) error {
 	defer rows.Close()
 	for rows.Next() {
 		var id, source int64
+		var revision int
 		var name, kind, body string
-		if err := rows.Scan(&id, &source, &name, &kind, &body); err != nil {
+		if err := rows.Scan(&id, &source, &name, &kind, &body, &revision); err != nil {
 			return err
 		}
 		refs[id].Reply = summarize(source, name, kind, body)
+		refs[id].Reply.Revision = revision
 	}
 	return rows.Err()
 }

@@ -10,6 +10,7 @@ import (
 )
 
 type event struct {
+	Change   *messageChange  `json:"change,omitempty"`
 	Reaction *reactionUpdate `json:"reaction,omitempty"`
 	Counts   map[int64]int   `json:"counts,omitempty"`
 	Type     string          `json:"type"`

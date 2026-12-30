@@ -9,11 +9,12 @@ const emit = defineEmits<{ cancel: []; locate: [] }>()
     <button
       type="button"
       class="reply-source"
-      :disabled="!source.id"
-      :title="source.id ? '定位原消息' : ''"
+      :disabled="!source.id || source.kind === 'recalled'"
+      :title="source.id && source.kind !== 'recalled' ? '定位原消息' : ''"
       @click="emit('locate')"
     >
-      <template v-if="source.id">
+      <span v-if="source.kind === 'recalled'">原消息已撤回</span>
+      <template v-else-if="source.id">
         <Reply v-if="draft" class="reply-arrow" />
         <b>{{ source.author }}</b>
         <FileText v-if="source.kind === 'file'" /><ImageIcon v-if="source.kind === 'image'" />

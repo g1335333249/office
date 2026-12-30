@@ -91,7 +91,7 @@ func (a *app) react(w http.ResponseWriter, r *http.Request, u user) {
 	defer tx.Rollback()
 	// Serialize changes for this message, including reactions from other devices.
 	var cid int64
-	err = tx.QueryRow("SELECT conversation_id FROM messages WHERE id=? FOR UPDATE", in.ID).Scan(&cid)
+	err = tx.QueryRow("SELECT conversation_id FROM messages WHERE id=? AND kind<>'recalled' FOR UPDATE", in.ID).Scan(&cid)
 	if err == sql.ErrNoRows {
 		http.NotFound(w, r)
 		return

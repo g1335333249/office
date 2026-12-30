@@ -21,6 +21,10 @@ type segment struct {
 }
 
 func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
+	a.readParts(w, r, u, nil)
+}
+
+func (a *app) readParts(w http.ResponseWriter, r *http.Request, u user, original *message) {
 	replyTo, ok := uploadReply(w, r)
 	if !ok {
 		return
@@ -33,6 +37,8 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	var parts []segment
 	var paths []string
+	images := 0
+	retained := map[string]bool{}
 	var size int64
 	keep := false
 	defer func() {
@@ -81,8 +87,29 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 			if len(b) > 0 {
 				parts = append(parts, segment{Text: string(b)})
 			}
+		case "existing":
+			// Reuse only an image from the actual revision being edited. Do not accept storage keys.
+			index, err := io.ReadAll(io.LimitReader(part, 8))
+			if original == nil || err != nil || len(index) > 2 || images >= 9 {
+				reject(w, 400, "图片引用无效")
+				return
+			}
+			key := imageKey(original.Kind, original.Body, string(index))
+			if key == "" || retained[key] {
+				reject(w, 400, "原图片不可用")
+				return
+			}
+			st, err := os.Stat(filepath.Join(a.data, "images", strings.TrimSuffix(filepath.Base(key), filepath.Ext(key))))
+			if err != nil {
+				reject(w, 400, "无法读取原图片")
+				return
+			}
+			retained[key] = true
+			size += st.Size()
+			images++
+			parts = append(parts, segment{Image: key})
 		case "image":
-			if len(paths) >= 9 {
+			if images >= 9 {
 				reject(w, 400, "一次最多发送 9 张图片")
 				return
 			}
@@ -90,6 +117,7 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 			if failed(w, e) {
 				return
 			}
+			images++
 			paths = append(paths, f.Name())
 			n, e := io.Copy(f, part)
 			size += n
@@ -109,7 +137,19 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 			return
 		}
 	}
-	if len(paths) == 0 && !rich {
+	if size > 10<<20 {
+		reject(w, 400, "图片总大小不能超过 10 MiB")
+		return
+	}
+	if original != nil && images == 0 && !rich {
+		if len(parts) != 1 || strings.TrimSpace(parts[0].Text) == "" {
+			reject(w, 400, "消息不能为空")
+			return
+		}
+		keep = a.changeMessage(w, u.ID, original.ID, original.Revision, message{Kind: "text", Body: strings.TrimSpace(parts[0].Text)})
+		return
+	}
+	if images == 0 && !rich {
 		reject(w, 400, "请添加图片")
 		return
 	}
@@ -126,7 +166,11 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 		m.Kind = "image"
 		m.Body = parts[0].Image
 	}
-	keep = a.save(w, m)
+	if original != nil {
+		keep = a.changeMessage(w, u.ID, original.ID, original.Revision, m)
+	} else {
+		keep = a.save(w, m)
+	}
 }
 func imageKey(kind, body, index string) string {
 	if kind == "image" {

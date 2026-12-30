@@ -19,13 +19,18 @@ import {
   Send,
   X,
 } from 'lucide-vue-next'
-import { api, type Msg, type ReplyPreview } from './api'
+import { api, type Msg, type ReplyPreview, type MessageChange } from './api'
 import { files } from './transfer'
 import ReplyCard from './ReplyCard.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import { validLink } from './RichText'
-const props = defineProps<{ to: number }>()
-const emit = defineEmits<{ sent: [m: Msg]; locate: [id: number]; error: [e: unknown] }>()
+const props = defineProps<{ to: number; original?: Msg }>()
+const emit = defineEmits<{
+  sent: [m: Msg]
+  changed: [change: MessageChange]
+  locate: [id: number]
+  error: [e: unknown]
+}>()
 const busy = ref(false),
   canSend = ref(false),
   hasImages = ref(false),
@@ -91,6 +96,28 @@ function draft(id: number) {
   if (!drafts.has(id)) drafts.set(id, { photos: new Map() })
   return drafts.get(id)!
 }
+// Edits use a separate editor so cancel and save both preserve the conversation draft.
+// Existing photos are referenced by their original part index, never by a storage path.
+function loadOriginal(m: Msg) {
+  const content: JSONContent[] = []
+  const parts: { text?: string; doc?: JSONContent; image?: string }[] =
+    m.kind === 'mixed'
+      ? JSON.parse(m.body)
+      : m.kind === 'image'
+        ? [{ image: m.body }]
+        : [{ text: m.body }]
+  for (const [index, p] of parts.entries()) {
+    if (p.image) content.push({ type: 'upload', attrs: { id: -(index + 1) } })
+    else if (p.doc?.content) content.push(...p.doc.content)
+    else
+      for (const text of (p.text || '').split(/\r?\n/)) {
+        content.push({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] })
+      }
+  }
+  if (content.at(-1)?.type === 'upload') content.push({ type: 'paragraph' })
+  draft(props.to).doc = { type: 'doc', content }
+}
+if (props.original) loadOriginal(props.original)
 // Images are top-level blocks only. Their local IDs are never accepted as server image paths.
 const doc = Node.create({ name: 'doc', topNode: true, content: '(block | upload)+' })
 const upload = Node.create({
@@ -111,7 +138,15 @@ const upload = Node.create({
       dom.className = 'draft-pic'
       const file = draft(props.to).photos.get(node.attrs.id)
       const url = file ? URL.createObjectURL(file) : ''
-      img.src = url
+      img.src =
+        node.attrs.id < 0 && props.original
+          ? '/api/image/' +
+            props.original.id +
+            '?part=' +
+            (-node.attrs.id - 1) +
+            '&v=' +
+            props.original.revision
+          : url
       img.alt = '待发送图片'
       remove.setAttribute('aria-label', '移除图片')
       remove.textContent = '×'
@@ -157,7 +192,12 @@ function mount() {
       attributes: { class: 'rich', role: 'textbox', 'aria-label': '输入消息', 'aria-multiline': 'true' },
       handleKeyDown(view, e) {
         if (e.key !== 'Enter' || e.isComposing || view.composing || e.keyCode === 229) return false
-        if (!e.ctrlKey && !e.metaKey && (e.shiftKey || multiline.value || hasImages.value)) return false
+        if (
+          !e.ctrlKey &&
+          !e.metaKey &&
+          (props.original || e.shiftKey || multiline.value || hasImages.value)
+        )
+          return false
         void send()
         return true
       },
@@ -192,6 +232,7 @@ watch(
     reply.value = draft(props.to).reply
     editor.destroy()
     mount()
+    void syncQuote()
   },
 )
 onBeforeUnmount(() => editor?.destroy())
@@ -260,7 +301,26 @@ function cancelReply() {
   reply.value = undefined
   editor.commands.focus()
 }
+function applyPreview(source: ReplyPreview) {
+  const replace = (q?: ReplyPreview) =>
+    q?.id === source.id && (q.revision || 0) <= (source.revision || 0) ? source : q
+  reply.value = replace(reply.value)
+  for (const d of drafts.values()) d.reply = replace(d.reply)
+}
+async function syncQuote() {
+  const id = reply.value?.id
+  if (!id) return
+  try {
+    const current = await api<ReplyPreview>('preview/' + id)
+    if (current.id) applyPreview(current)
+    else if (reply.value?.id === id) reply.value = undefined
+  } catch (e) {
+    emit('error', e)
+  }
+}
 defineExpose({
+  applyPreview,
+  syncQuote,
   quote(source: ReplyPreview) {
     if (busy.value) return
     reply.value = source
@@ -298,12 +358,18 @@ function payload(to: number) {
       continue
     }
     flush()
+    if (props.original && n.attrs!.id < 0) {
+      form.append('existing', String(-n.attrs!.id - 1))
+      continue
+    }
     const file = draft(to).photos.get(n.attrs!.id)
     if (!file) throw Error('请重新添加图片')
     form.append('image', file, 'image')
   }
   flush()
   if (length > 4000) throw Error('最多输入 4000 字')
+  if (props.original)
+    return { path: 'edit/' + props.original.id + '?revision=' + props.original.revision, data: form }
   const replyTo = reply.value?.id
   return simple && !hasImages.value
     ? { path: 'send', data: { to, kind: 'text', body: simple, replyTo } }
@@ -319,6 +385,10 @@ async function send() {
   try {
     const { path, data } = payload(to)
     lock(true)
+    if (props.original) {
+      emit('changed', await api<MessageChange>(path, data))
+      return
+    }
     const m = await api<Msg>(path, data)
     drafts.delete(to)
     if (to === props.to && !editor.isDestroyed) {
@@ -417,6 +487,7 @@ async function pick(e: Event, image: boolean) {
         @change="pick($event, true)"
       />
       <button
+        v-if="!original"
         aria-label="发送文件"
         title="发送文件"
         :disabled="busy"
@@ -425,13 +496,19 @@ async function pick(e: Event, image: boolean) {
       >
         <Paperclip />
       </button>
-      <input hidden ref="fileInput" type="file" @change="pick($event, false)" />
+      <input v-if="!original" hidden ref="fileInput" type="file" @change="pick($event, false)" />
     </div>
     <div class="actions">
       <small>{{
-        multiline || hasImages ? 'Enter 换行，Ctrl + Enter 发送' : 'Enter 发送，Shift + Enter 换行'
+        original
+          ? 'Ctrl + Enter 保存修改'
+          : multiline || hasImages
+            ? 'Enter 换行，Ctrl + Enter 发送'
+            : 'Enter 发送，Shift + Enter 换行'
       }}</small>
-      <button class="primary" :disabled="!canSend || busy" @click="send"><Send />发送</button>
+      <button class="primary" :disabled="!canSend || busy" @click="send">
+        <Send />{{ original ? '保存修改' : '发送' }}
+      </button>
     </div>
     <EmojiPicker ref="picker" />
     <div class="shade" v-if="linkOpen" @click.self="closeLink()" @keydown.esc.stop="closeLink()">

@@ -26,6 +26,20 @@ export const files = new Map<number, { file: File; to: number }>()
 type Progress = { status: string; percent: number; busy: boolean }
 export const progress = reactive<Record<number, Progress>>({})
 const incoming = new Map<string, Job>()
+const outgoing = new Set<Job>()
+export function revokeShare(id: number) {
+  files.delete(id)
+  cancel(id)
+  for (const j of outgoing) if (j.id === id) j.stop('消息已撤回')
+}
+export function forwardFile(m: Msg) {
+  const existing = files.get(m.id)
+  if (existing) return Promise.resolve(existing.file)
+  if (progress[m.id]?.busy) throw Error('该文件正在传输，请稍后重试')
+  return new Promise<File>((receive, fail) => {
+    void download(m, { receive, fail })
+  })
+}
 const chunk = 16384
 const batch = 2 * 1024 * 1024
 let send: (s: Signal) => void
@@ -84,7 +98,11 @@ export async function signal(s: Signal) {
   const item = files.get(s.file)
   if (!item || !s.from || (item.to > 0 && item.to !== s.from)) return
   const { file } = item
-  const { pc, stop, touch } = job(s.file, s.from, () => {})
+  const sender: Job = job(s.file, s.from, () => {
+    outgoing.delete(sender)
+  })
+  outgoing.add(sender)
+  const { pc, stop, touch } = sender
   pc.ondatachannel = ({ channel: c }) => {
     if (c.label !== s.transfer) {
       stop()
@@ -149,23 +167,28 @@ export async function signal(s: Signal) {
 export function cancel(id: number) {
   for (const j of incoming.values()) if (j.id === id) j.stop('已取消')
 }
-export async function download(m: Msg) {
+export async function download(
+  m: Msg,
+  forward?: { receive: (file: File) => void; fail: (e: Error) => void },
+) {
   if (progress[m.id]?.busy) return
   const p = reactive<Progress>({ status: '准备下载', percent: 0, busy: true })
   progress[m.id] = p
   const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
   let writer: Sink | undefined
+  let saved: { getFile: () => Promise<File> } | undefined
   const chunks: ArrayBuffer[] = []
   let count = 0,
     ended = false,
     stopped = false,
     chain = Promise.resolve()
   try {
-    if ('showSaveFilePicker' in window) {
+    if ((!forward || m.size > 128 * 1024 * 1024) && 'showSaveFilePicker' in window) {
       const pick = window.showSaveFilePicker as (o: {
         suggestedName: string
-      }) => Promise<{ createWritable: () => Promise<Sink> }>
+      }) => Promise<{ createWritable: () => Promise<Sink>; getFile: () => Promise<File> }>
       const handle = await pick.call(window, { suggestedName: m.body })
+      saved = handle
       writer = await handle.createWritable()
     } else if (m.size > 128 * 1024 * 1024)
       throw Error('超过 128 MiB 请使用支持直接写入磁盘的 HTTPS 版 Edge 或 Chrome')
@@ -175,6 +198,7 @@ export async function download(m: Msg) {
       incoming.delete(key)
       p.busy = false
       p.status = error || '已传输'
+      if (error) forward?.fail(Error(error))
       if (error && writer) void writer.abort().catch(() => {})
     })
     incoming.set(key, j)
@@ -197,7 +221,11 @@ export async function download(m: Msg) {
             if (count !== m.size) throw Error('文件大小不匹配')
             ended = true
             if (writer) await writer.close()
-            else {
+            if (forward) {
+              const file = saved ? await saved.getFile() : new File(chunks, m.body)
+              if (stopped) return
+              forward.receive(file)
+            } else if (!writer) {
               const a = document.createElement('a')
               a.href = URL.createObjectURL(new Blob(chunks))
               a.download = m.body
@@ -225,6 +253,7 @@ export async function download(m: Msg) {
     send({ type: 'offer', transfer: key, file: m.id, sdp: await local(j.pc, await j.pc.createOffer()) })
   } catch (e: any) {
     const msg = e.name === 'AbortError' ? '已取消' : e.message
+    forward?.fail(Error(msg))
     incoming.get(key)?.stop(msg)
     p.status = msg
     p.busy = false

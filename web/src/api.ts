@@ -18,8 +18,16 @@ export type Person = {
 }
 export type Reaction = { user: number; name: string; emoji: string }
 export type ReactionUpdate = { id: number; reactionVersion?: number; reactions?: Reaction[] }
-export type ReplyPreview = { id: number; author?: string; kind?: string; text?: string }
+export type ReplyPreview = {
+  revision?: number
+  id: number
+  author?: string
+  kind?: string
+  text?: string
+}
 export type Msg = ReactionUpdate & {
+  revision: number
+  forwarded?: boolean
   reply?: ReplyPreview
   author?: string
   total: number
@@ -27,11 +35,14 @@ export type Msg = ReactionUpdate & {
   id: number
   from: number
   to: number
-  kind: 'text' | 'file' | 'image' | 'mixed'
+  kind: 'text' | 'file' | 'image' | 'mixed' | 'recalled'
   body: string
   size: number
   seen: number
   at: number
+}
+export type MessageChange = Pick<Msg, 'id' | 'revision' | 'body' | 'kind' | 'size'> & {
+  preview: ReplyPreview
 }
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   const options: RequestInit =

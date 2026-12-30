@@ -19,3 +19,10 @@ func TestReplySummary(t *testing.T) {
 		}
 	}
 }
+
+func TestRecalledPreviewDoesNotExposeSource(t *testing.T) {
+	r := summarize(5, "sender", "recalled", "removed")
+	if r.ID != 5 || r.Kind != "recalled" || r.Text != "原消息已撤回" || r.Author != "" {
+		t.Fatal(r)
+	}
+}

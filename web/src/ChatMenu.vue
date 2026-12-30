@@ -31,6 +31,7 @@ onUnmounted(() => {
   document.removeEventListener('pointerdown', outside, true)
 })
 defineExpose({
+  close,
   async open(e: MouseEvent, list: Action[]) {
     items.value = list
     await nextTick()
@@ -54,6 +55,7 @@ defineExpose({
       v-for="[label, run] in items"
       :key="label"
       role="menuitem"
+      :class="{ danger: label === '撤回' }"
       @click="choose(run)"
     >
       {{ label }}

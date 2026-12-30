@@ -24,10 +24,20 @@ import { checkUpdates, promptOpen, appVersion, available } from './updates'
 import EmojiPicker from './EmojiPicker.vue'
 import ReplyCard from './ReplyCard.vue'
 import ChatMenu from './ChatMenu.vue'
-import { api, installed, bytes, time, type Msg, type ReactionUpdate, type Person } from './api'
-import { progress, files, signaling, signal, download, cancel } from './transfer'
+import {
+  api,
+  installed,
+  bytes,
+  time,
+  type Msg,
+  type MessageChange,
+  type ReactionUpdate,
+  type Person,
+} from './api'
+import { progress, files, signaling, signal, download, cancel, revokeShare } from './transfer'
 import Avatar from './Avatar.vue'
 import AvatarEdit from './AvatarEdit.vue'
+import ForwardDialog from './ForwardDialog.vue'
 import Composer from './Composer.vue'
 import Mixed from './Mixed.vue'
 import { announce, setUnread, onOpen } from './desktop'
@@ -136,7 +146,7 @@ function updateReactions(change: ReactionUpdate) {
   const m =
     visibleMessages.value.find((x) => x.id === change.id) ||
     messages.value.find((x) => x.id === change.id)
-  if (m && (change.reactionVersion || 0) > (m.reactionVersion || 0)) {
+  if (m && m.kind !== 'recalled' && (change.reactionVersion || 0) > (m.reactionVersion || 0)) {
     m.reactions = change.reactions
     m.reactionVersion = change.reactionVersion
   }
@@ -173,7 +183,74 @@ function showReactions(el: HTMLElement, m: Msg) {
   )
 }
 watch(selected, () => reactions.value?.close())
+const editing = ref<Msg>(),
+  forwarding = ref<Msg>()
+// WebSocket updates can overtake in-flight history, send and reply responses.
+const recentChanges = new Map<number, MessageChange>()
+function patchMessage(m: Msg, change: MessageChange) {
+  if (m.reply?.id === change.id && (m.reply.revision || 0) <= change.revision) m.reply = change.preview
+  if (m.id !== change.id || m.revision >= change.revision) return
+  m.revision = change.revision
+  m.kind = change.kind
+  m.body = change.body
+  m.size = change.size
+  if (change.kind === 'recalled') {
+    m.reply = undefined
+    m.reactions = undefined
+    m.forwarded = false
+  }
+}
+function reconcile(m: Msg) {
+  const own = recentChanges.get(m.id)
+  if (own) patchMessage(m, own)
+  const parent = m.reply && recentChanges.get(m.reply.id)
+  if (parent) patchMessage(m, parent)
+}
+function applyChange(change: MessageChange) {
+  if ((recentChanges.get(change.id)?.revision || 0) >= change.revision) return
+  recentChanges.set(change.id, change)
+  if (recentChanges.size > 128) recentChanges.delete(recentChanges.keys().next().value!)
+  for (const row of messages.value) patchMessage(row, change)
+  for (const row of contextPage.value || []) patchMessage(row, change)
+  composer.value?.applyPreview(change.preview)
+  if (editing.value?.id === change.id) editing.value = undefined
+  if (forwarding.value?.id === change.id) {
+    forwarding.value = undefined
+    warn(change.kind === 'recalled' ? '原消息已撤回' : '原消息已编辑，请重新选择')
+  }
+  if (preview.value && new URL(preview.value, location.href).pathname === '/api/image/' + change.id)
+    preview.value = ''
+  if (change.kind === 'recalled') {
+    revokeShare(change.id)
+    if (receipt.value?.id === change.id) receipt.value = undefined
+  }
+  menu.value?.close()
+  reactions.value?.close()
+  refresh()
+}
+function saved(change: MessageChange) {
+  editing.value = undefined
+  applyChange(change)
+}
+function forwarded(count: number) {
+  forwarding.value = undefined
+  warn('已转发到 ' + count + ' 个会话')
+}
+async function recall(m: Msg) {
+  if (!confirm('撤回这条消息？会话内的引用将显示“原消息已撤回”。已转发的副本和已下载的文件会保留。'))
+    return
+  try {
+    applyChange(await api<MessageChange>('recall/' + m.id, {}))
+  } catch (e) {
+    warn(e)
+  }
+}
+watch(selected, () => {
+  editing.value = undefined
+  forwarding.value = undefined
+})
 function quote(m: Msg) {
+  if (m.kind === 'recalled') return
   const author = m.from === me.value?.id ? me.value.name : m.author || peer.value?.name
   const body =
     m.kind === 'mixed'
@@ -183,9 +260,10 @@ function quote(m: Msg) {
         : m.body
   const words = Array.from(body.trim().replace(/\s+/g, ' '))
   const text = words.slice(0, 160).join('') + (words.length > 160 ? '…' : '')
-  composer.value?.quote({ id: m.id, author, kind: m.kind, text })
+  composer.value?.quote({ id: m.id, author, kind: m.kind, text, revision: m.revision })
 }
 function messageMenu(e: MouseEvent, m: Msg) {
+  if (m.kind === 'recalled') return
   const items: Action[] = []
   const root = e.currentTarget as HTMLElement
   items.push(['表情回应', () => showReactions(root.querySelector<HTMLElement>('.react-action')!, m)])
@@ -208,8 +286,11 @@ function messageMenu(e: MouseEvent, m: Msg) {
       items.push(['下载文件', () => download(m)])
   }
   if (peer.value?.enabled) items.push(['引用回复', () => quote(m)])
+  items.push(['转发', () => (forwarding.value = { ...m })])
+  if (m.from === me.value?.id && m.kind !== 'file') items.push(['编辑', () => (editing.value = { ...m })])
   if (m.to < 0) items.push(['查看回执', () => (receipt.value = m)])
   items.push(['回到最新消息', scroll])
+  if (m.from === me.value?.id) items.push(['撤回', () => recall(m)])
   menu.value?.open(e, items)
 }
 const matches = computed(() =>
@@ -294,6 +375,7 @@ async function locate(id: number, replyId = 0) {
       const list = await api<Msg[]>('chat/' + selected.value + '?before=' + (id + 1))
       if (request !== jumpToken) return
       if (list[0]?.id !== id) return warn('原消息不可见')
+      list.forEach(reconcile)
       contextPage.value = list.reverse()
     }
     if (!returnTo.value) returnTo.value = replyId || messages.value.at(-1)?.id || 0
@@ -322,8 +404,11 @@ function scroll() {
 function merge(list: Msg[]) {
   const byId = new Map(messages.value.map((m) => [m.id, m]))
   for (const m of list) {
+    reconcile(m)
     const old = byId.get(m.id)
-    if (old && (old.reactionVersion || 0) > (m.reactionVersion || 0)) {
+    if (old && old.revision > m.revision) continue
+    if (old?.reply && m.reply && (old.reply.revision || 0) > (m.reply.revision || 0)) m.reply = old.reply
+    if (m.kind !== 'recalled' && old && (old.reactionVersion || 0) > (m.reactionVersion || 0)) {
       m.reactions = old.reactions
       m.reactionVersion = old.reactionVersion
     }
@@ -409,6 +494,7 @@ function connect() {
   socket.onopen = () => {
     online.value = true
     void refreshDirectory()
+    void composer.value?.syncQuote()
     void history()
   }
   socket.onmessage = ({ data }) => {
@@ -423,6 +509,7 @@ function connect() {
       if (groupPanel.value === -e.to) revision.value++
       void sync()
     }
+    if (e.type === 'change') applyChange(e.change)
     if (e.type === 'reaction') updateReactions(e.reaction)
     if (e.type === 'message') receive(e.message)
     if (e.type === 'seen') {
@@ -492,6 +579,8 @@ async function mark() {
     preview.value ||
     groupPanel.value !== null ||
     receipt.value ||
+    editing.value ||
+    forwarding.value ||
     promptOpen.value ||
     reading
   )
@@ -517,7 +606,7 @@ async function mark() {
     window.setTimeout(scheduleRead, 800)
   }
 }
-watch([admin, profile, preview, groupPanel, receipt, promptOpen], scheduleRead)
+watch([admin, profile, preview, groupPanel, receipt, editing, forwarding, promptOpen], scheduleRead)
 watch(() => people.value.reduce((sum, p) => sum + p.unread, 0), setUnread)
 onOpen(async (id) => {
   if (!me.value) return
@@ -549,6 +638,8 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', scheduleRead)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      editing.value = undefined
+      forwarding.value = undefined
       profile.value = false
       preview.value = ''
       groupPanel.value = null
@@ -717,98 +808,115 @@ onMounted(async () => {
             :key="m.id"
             @contextmenu.prevent.stop="messageMenu($event, m)"
             :class="{ mine: m.from === me.id, highlighted: highlight === m.id }"
-            :data-unseen="m.from !== me.id && !m.seen ? m.id : undefined"
+            :data-unseen="m.kind !== 'recalled' && m.from !== me.id && !m.seen ? m.id : undefined"
           >
-            <span class="author" v-if="m.to < 0 && m.from !== me.id">{{ m.author }}</span>
-            <div v-if="m.kind === 'text'" class="bubble">{{ m.body }}</div>
-            <button v-else-if="m.kind === 'image'" class="photo" @click="preview = '/api/image/' + m.id">
-              <img :src="'/api/image/' + m.id" alt="聊天图片" @load="scheduleRead" />
-            </button>
-            <Mixed
-              v-else-if="m.kind === 'mixed'"
-              :message="m"
-              @preview="preview = $event"
-              @loaded="scheduleRead"
-            />
-            <div v-else class="file">
-              <FileText />
-              <div class="grow">
-                <b>{{ m.body }}</b
-                ><small>{{ bytes(m.size) }} · 点对点直传</small>
+            <div v-if="m.kind === 'recalled'" class="recalled">
+              {{ m.from === me.id ? '你' : m.author || peer.name }}撤回了一条消息
+            </div>
+            <template v-else>
+              <span class="author" v-if="m.to < 0 && m.from !== me.id">{{ m.author }}</span>
+              <div v-if="m.kind === 'text'" class="bubble">{{ m.body }}</div>
+              <button
+                v-else-if="m.kind === 'image'"
+                class="photo"
+                @click="preview = '/api/image/' + m.id + '?v=' + m.revision"
+              >
+                <img
+                  :src="'/api/image/' + m.id + '?v=' + m.revision"
+                  alt="聊天图片"
+                  @load="scheduleRead"
+                />
+              </button>
+              <Mixed
+                v-else-if="m.kind === 'mixed'"
+                :message="m"
+                @preview="preview = $event"
+                @loaded="scheduleRead"
+              />
+              <div v-else class="file">
+                <FileText />
+                <div class="grow">
+                  <b>{{ m.body }}</b
+                  ><small>{{ bytes(m.size) }} · 点对点直传</small>
+                </div>
+                <template v-if="m.from !== me.id">
+                  <button v-if="progress[m.id]?.busy" aria-label="取消" @click="cancel(m.id)">
+                    <X />
+                  </button>
+                  <button
+                    v-else
+                    aria-label="下载"
+                    title="下载"
+                    :disabled="(!senderOnline(m.from) && m.to > 0) || !online"
+                    @click="download(m)"
+                  >
+                    <Download />
+                  </button>
+                  <small
+                    >{{
+                      progress[m.id]?.status ||
+                      (m.to < 0 || senderOnline(m.from) ? '点击下载，需发送页面保持打开' : '发送者离线')
+                    }}
+                    {{ progress[m.id]?.busy ? progress[m.id].percent + '%' : '' }}</small
+                  >
+                </template>
+                <small v-else>{{
+                  files.has(m.id) ? '请保持此窗口打开，供对方下载' : '本次会话中不可用，请重新发送'
+                }}</small>
               </div>
-              <template v-if="m.from !== me.id">
-                <button v-if="progress[m.id]?.busy" aria-label="取消" @click="cancel(m.id)"><X /></button>
+              <ReplyCard v-if="m.reply" :source="m.reply" @locate="locate(m.reply?.id || 0, m.id)" />
+              <div class="reaction-row" v-if="m.reactions?.length">
                 <button
-                  v-else
-                  aria-label="下载"
-                  title="下载"
-                  :disabled="(!senderOnline(m.from) && m.to > 0) || !online"
-                  @click="download(m)"
+                  v-for="g in badges(m)"
+                  :key="g.emoji"
+                  :aria-pressed="g.mine"
+                  :disabled="pending.has(m.id)"
+                  :title="g.names.join('、')"
+                  @click="react(m, g.emoji)"
                 >
-                  <Download />
+                  {{ g.emoji }} <span>{{ g.names.length }}</span>
                 </button>
-                <small
-                  >{{
-                    progress[m.id]?.status ||
-                    (m.to < 0 || senderOnline(m.from) ? '点击下载，需发送页面保持打开' : '发送者离线')
-                  }}
-                  {{ progress[m.id]?.busy ? progress[m.id].percent + '%' : '' }}</small
+              </div>
+              <footer>
+                <button
+                  v-if="peer.enabled"
+                  aria-label="引用回复"
+                  title="引用回复"
+                  class="react-action"
+                  @click="quote(m)"
                 >
-              </template>
-              <small v-else>{{
-                files.has(m.id) ? '请保持此窗口打开，供对方下载' : '本次会话中不可用，请重新发送'
-              }}</small>
-            </div>
-            <ReplyCard v-if="m.reply" :source="m.reply" @locate="locate(m.reply?.id || 0, m.id)" />
-            <div class="reaction-row" v-if="m.reactions?.length">
-              <button
-                v-for="g in badges(m)"
-                :key="g.emoji"
-                :aria-pressed="g.mine"
-                :disabled="pending.has(m.id)"
-                :title="g.names.join('、')"
-                @click="react(m, g.emoji)"
-              >
-                {{ g.emoji }} <span>{{ g.names.length }}</span>
-              </button>
-            </div>
-            <footer>
-              <button
-                v-if="peer.enabled"
-                aria-label="引用回复"
-                title="引用回复"
-                class="react-action"
-                @click="quote(m)"
-              >
-                <Reply />
-              </button>
-              <button
-                aria-label="表情回应"
-                title="表情回应"
-                class="react-action"
-                :disabled="pending.has(m.id)"
-                @click="showReactions($event.currentTarget as HTMLElement, m)"
-              >
-                <SmilePlus />
-              </button>
-              {{ time(m.at) }}
-              <button v-if="m.to < 0" class="receipt" @click="receipt = m" aria-label="查看回执">
-                <CheckCheck v-if="m.from === me.id && m.read === m.total" />
-                {{
-                  m.from === me.id
-                    ? m.read === m.total
-                      ? '全部已读'
-                      : m.read + ' 人已读 · ' + (m.total - m.read) + ' 人未读'
-                    : '查看回执'
-                }}
-              </button>
-              <span
-                v-else-if="m.from === me.id"
-                :class="{ seen: m.seen }"
-                :title="m.seen ? new Date(m.seen).toLocaleString() : ''"
-                ><CheckCheck v-if="m.seen" /><Check v-else />{{ m.seen ? '已读' : '未读' }}</span
-              >
-            </footer>
+                  <Reply />
+                </button>
+                <button
+                  aria-label="表情回应"
+                  title="表情回应"
+                  class="react-action"
+                  :disabled="pending.has(m.id)"
+                  @click="showReactions($event.currentTarget as HTMLElement, m)"
+                >
+                  <SmilePlus />
+                </button>
+                <span v-if="m.forwarded">已转发</span>
+                <span v-if="m.revision">已编辑</span>
+                {{ time(m.at) }}
+                <button v-if="m.to < 0" class="receipt" @click="receipt = m" aria-label="查看回执">
+                  <CheckCheck v-if="m.from === me.id && m.read === m.total" />
+                  {{
+                    m.from === me.id
+                      ? m.read === m.total
+                        ? '全部已读'
+                        : m.read + ' 人已读 · ' + (m.total - m.read) + ' 人未读'
+                      : '查看回执'
+                  }}
+                </button>
+                <span
+                  v-else-if="m.from === me.id"
+                  :class="{ seen: m.seen }"
+                  :title="m.seen ? new Date(m.seen).toLocaleString() : ''"
+                  ><CheckCheck v-if="m.seen" /><Check v-else />{{ m.seen ? '已读' : '未读' }}</span
+                >
+              </footer>
+            </template>
           </article>
         </div>
         <Composer
@@ -822,6 +930,24 @@ onMounted(async () => {
       </section>
     </template>
   </main>
+  <ForwardDialog
+    v-if="forwarding && me"
+    :me="me.id"
+    :message="forwarding"
+    :people="people"
+    @sent="receive"
+    @close="forwarding = undefined"
+    @done="forwarded"
+  />
+  <div v-if="editing" class="shade" @keydown.esc.stop="editing = undefined">
+    <section class="panel edit-panel" role="dialog" aria-label="编辑消息">
+      <header>
+        <h3>编辑消息</h3>
+        <button aria-label="取消编辑" @click="editing = undefined"><X /></button>
+      </header>
+      <Composer :original="editing" :to="selected" @changed="saved" @error="warn" />
+    </section>
+  </div>
   <div v-if="profile && me" class="shade" @click.self="profile = false">
     <section class="panel" role="dialog" aria-label="个人资料">
       <header>
