@@ -1,0 +1,30 @@
+name: Check Docker archive
+run-name: Check Docker archive from run ${{ inputs.run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: LanChat build run ID
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [containerd, classic, plain, single]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: LanChat-v*-Docker-linux-amd64
+          merge-multiple: true
+          path: kit
+      - run: bash tests/docker-load.sh kit "${{ matrix.mode }}"
