@@ -1080,3 +1080,110 @@ footer .react-action svg {
     margin: 6px 12px;
   }
 }
+
+/* A reply is separate from both the editable document and rich-text blockquotes. */
+.reply-card {
+  display: flex;
+  align-items: center;
+  max-width: min(82%, 540px);
+  min-width: 0;
+  margin-top: 5px;
+  color: #65758a;
+  border-radius: 6px;
+  background: #f5f7fa;
+}
+.reply-source {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  gap: 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: left;
+  justify-content: flex-start;
+  color: inherit;
+}
+.reply-source::before {
+  content: '';
+  width: 3px;
+  height: 15px;
+  flex: none;
+  background: #b2bfd1;
+  border-radius: 2px;
+  margin-right: 2px;
+}
+.reply-source span,
+.reply-source b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reply-source b {
+  font-weight: 600;
+  flex: none;
+  max-width: 35%;
+  color: #485a72;
+}
+.reply-source svg,
+.cancel-reply svg,
+.return-reply svg {
+  width: 15px;
+  height: 15px;
+}
+.reply-source:disabled {
+  opacity: 1;
+  color: #8995a5;
+  cursor: default;
+}
+.reply-source:enabled:hover {
+  background: #eaf0fa;
+  color: #245bbc;
+}
+.reply-draft {
+  max-width: 100%;
+  margin: 2px 2px 7px;
+  background: #f0f5ff;
+  color: #53657e;
+}
+.reply-draft .reply-source {
+  flex: 1;
+  padding: 8px 10px;
+}
+.reply-draft .reply-source::before {
+  background: #598fea;
+  height: 18px;
+}
+.reply-draft b,
+.reply-arrow {
+  color: #285cb4;
+}
+.cancel-reply {
+  padding: 6px;
+  margin: 0 4px;
+  flex: none;
+}
+.cancel-reply:hover {
+  background: #dfeaff;
+}
+.return-reply {
+  align-self: center;
+  background: #edf4ff;
+  color: #2861c6;
+  border-radius: 18px;
+  padding: 5px 14px;
+  font-size: 13px;
+  margin-top: 6px;
+}
+.return-reply svg {
+  transform: scaleY(-1);
+}
+article.highlighted {
+  border-radius: 10px;
+  background: #fff4cc;
+  box-shadow: 0 0 0 7px #fff4cc;
+}
+article.highlighted > .bubble,
+article.highlighted > .file,
+article.highlighted > .photo {
+  box-shadow: 0 0 0 2px #f0c567;
+}

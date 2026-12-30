@@ -2,6 +2,14 @@
 
 支持内网单聊和群聊。Go 服务端同时提供 Vue 网页、HTTP API 和 WebSocket。Windows x64 客户端用 Tauri 2 和 WebView2 加载同一服务，启动时填写服务地址。服务器运行在 Linux amd64 Docker 中，复用已有 MySQL 和可选 Redis。仅运行一个服务实例，在线状态和 WebRTC 信令由该进程管理。
 
+## 消息引用回复
+
+升级镜像会自动执行 `0007_message_replies.sql`。刷新网页或彻底退出并重新启动 Windows 客户端。
+
+- 点击消息时间旁的回复箭头，或右键选择“引用回复”。原作者和摘要显示在编辑区上方的只读卡片内。取消引用时保留正文和图片。发送后点击卡片可定位原消息并返回回复位置。
+- 服务端根据原消息编号查找原文，校验会话及入群时间。接收人无法查看原消息时显示“原消息不可见”。引用文件只显示文件名，不会再上传或转发文件。
+- 工具栏双引号用于正文排版，内容可编辑。旧版本已经发出的排版引用没有原消息编号，仍按原样显示。
+
 ## v0.5 富文本与表情回应
 
 - 更新服务端后自动执行 `0006_reactions.sql`。重启 Windows 客户端或刷新网页即可使用。原消息保留，旧页面可显示新消息的纯文字和图片。
@@ -108,7 +116,7 @@ docker compose up -d --force-recreate
 docker compose logs --tail=100 lanchat
 ```
 
-- SQL 编译进服务端。在 `migrations/` 下新增如 `0007_next_change.sql` 的四位递增编号脚本，采用 UTF-8、LF 换行。支持多条 MySQL 语句，不支持命令行客户端的 DELIMITER、SOURCE 等指令。不要修改、删除或在历史版本间插入已发布脚本。
+- SQL 编译进服务端。在 `migrations/` 下新增如 `0008_next_change.sql` 的四位递增编号脚本，采用 UTF-8、LF 换行。支持多条 MySQL 语句，不支持命令行客户端的 DELIMITER、SOURCE 等指令。不要修改、删除或在历史版本间插入已发布脚本。
 - 每次启动先用 MySQL 命名锁串行执行检查。逐项比较 `lanchat_migrations` 中的文件名、SHA-256 和完成时间，只执行新增脚本，再开放 HTTP 服务。可用以下查询审计。
 
 ```sql

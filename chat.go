@@ -25,6 +25,8 @@ type person struct {
 	At     int64  `json:"at"`
 }
 type message struct {
+	replyTo int64
+	Reply   *replyPreview `json:"reply,omitempty"`
 	reactionState
 	Author string `json:"author,omitempty"`
 	Total  int    `json:"total"`
@@ -77,7 +79,7 @@ func (a *app) history(w http.ResponseWriter, r *http.Request, u user) {
 		a.groupHistory(w, u, -id, before)
 		return
 	}
-	rows, err := a.db.Query(`SELECT m.id,m.sender,r.user_id,m.kind,m.body,m.size,m.created,COALESCE(r.seen,0)
+	rows, err := a.db.Query(`SELECT m.id,m.sender,r.user_id,m.kind,m.body,m.size,m.created,COALESCE(r.seen,0),COALESCE(m.reply_to,0)
  FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN receipts r ON r.message_id=m.id
  WHERE c.dm_key=? AND m.id<? ORDER BY m.id DESC LIMIT 60`, dm(id, u.ID), before)
 	if failed(w, err) {
@@ -87,21 +89,25 @@ func (a *app) history(w http.ResponseWriter, r *http.Request, u user) {
 	ms := []message{}
 	for rows.Next() {
 		var m message
-		if failed(w, rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen)) {
+		if failed(w, rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.replyTo)) {
 			return
 		}
 		ms = append(ms, m)
 	}
 	if !failed(w, rows.Err()) {
-		a.historyPage(w, ms)
+		a.historyPage(w, u.ID, ms)
 	}
 }
 func (a *app) send(w http.ResponseWriter, r *http.Request, u user) {
-	var in message
+	var in struct {
+		To            int
+		Kind, Body    string
+		Size, ReplyTo int64
+	}
 	if !decode(w, r, &in) {
 		return
 	}
-	m := message{From: u.ID, To: in.To, Kind: in.Kind, Body: strings.TrimSpace(in.Body)}
+	m := message{replyTo: in.ReplyTo, From: u.ID, To: in.To, Kind: in.Kind, Body: strings.TrimSpace(in.Body)}
 	switch m.Kind {
 	case "text":
 		if m.Body == "" || len([]rune(m.Body)) > 4000 {
@@ -131,7 +137,7 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 	}
 	defer tx.Rollback()
 	var cid int64
-	var dest []int
+	var dest []recipient
 	if m.To < 0 {
 		var ok bool
 		dest, ok = snapshot(w, tx, &m)
@@ -140,7 +146,7 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 		}
 		cid = -int64(m.To)
 	} else {
-		dest = []int{m.To}
+		dest = []recipient{{uid: m.To}}
 		var enabled bool
 		err = tx.QueryRow("SELECT enabled FROM users WHERE id=?", m.To).Scan(&enabled)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
@@ -163,8 +169,11 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 			return false
 		}
 	}
+	if !m.resolveReply(w, tx, cid) {
+		return false
+	}
 	m.At = time.Now().UnixMilli()
-	res, err := tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created) VALUES(?,?,?,?,?,?)", cid, m.From, m.Kind, m.Body, m.Size, m.At)
+	res, err := tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created,reply_to) VALUES(?,?,?,?,?,?,NULLIF(?,0))", cid, m.From, m.Kind, m.Body, m.Size, m.At, m.replyTo)
 	if failed(w, err) {
 		return false
 	}
@@ -173,8 +182,8 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 		return false
 	}
 	args := make([]any, 0, len(dest)*2)
-	for _, uid := range dest {
-		args = append(args, m.ID, uid)
+	for _, recipient := range dest {
+		args = append(args, m.ID, recipient.uid)
 	}
 	_, err = tx.Exec("INSERT INTO receipts(message_id,user_id) VALUES "+strings.TrimSuffix(strings.Repeat("(?,?),", len(dest)), ","), args...)
 	if failed(w, err) || failed(w, tx.Commit()) {
@@ -182,8 +191,14 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 	}
 	ev := event{Type: "message", Message: &m}
 	a.hub.emit(m.From, ev)
-	for _, uid := range dest {
-		a.hub.emit(uid, ev)
+	hidden := m
+	hidden.Reply = &replyPreview{}
+	for _, recipient := range dest {
+		if m.Reply != nil && m.replyTo <= recipient.joinedAfter {
+			a.hub.emit(recipient.uid, event{Type: "message", Message: &hidden})
+		} else {
+			a.hub.emit(recipient.uid, ev)
+		}
 	}
 	out(w, m)
 	return true
@@ -278,6 +293,10 @@ func (a *app) read(w http.ResponseWriter, r *http.Request, u user) {
 	out(w, seen)
 }
 func (a *app) upload(w http.ResponseWriter, r *http.Request, u user) {
+	replyTo, ok := uploadReply(w, r)
+	if !ok {
+		return
+	}
 	const limit = 10 << 20
 	f, err := os.CreateTemp(filepath.Join(a.data, "images"), "upload-")
 	if failed(w, err) {
@@ -304,7 +323,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request, u user) {
 	if failed(w, f.Close()) {
 		return
 	}
-	keep = a.save(w, message{From: u.ID, To: pathID(r), Kind: "image", Body: filepath.Base(f.Name()) + "." + kind, Size: n})
+	keep = a.save(w, message{replyTo: replyTo, From: u.ID, To: pathID(r), Kind: "image", Body: filepath.Base(f.Name()) + "." + kind, Size: n})
 }
 func (a *app) image(w http.ResponseWriter, r *http.Request, u user) {
 	var name, kind string

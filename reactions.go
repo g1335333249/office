@@ -58,7 +58,10 @@ func fetchReactions(q queryer, states map[int64]*reactionState) error {
 	}
 	return rows.Err()
 }
-func (a *app) historyPage(w http.ResponseWriter, list []message) {
+func (a *app) historyPage(w http.ResponseWriter, uid int, list []message) {
+	if failed(w, a.loadReplies(uid, list)) {
+		return
+	}
 	states := make(map[int64]*reactionState, len(list))
 	for i := range list {
 		states[list[i].ID] = &list[i].reactionState

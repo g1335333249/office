@@ -19,12 +19,13 @@ import {
   Send,
   X,
 } from 'lucide-vue-next'
-import { api, type Msg } from './api'
+import { api, type Msg, type ReplyPreview } from './api'
 import { files } from './transfer'
+import ReplyCard from './ReplyCard.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import { validLink } from './RichText'
 const props = defineProps<{ to: number }>()
-const emit = defineEmits<{ sent: [m: Msg]; error: [e: unknown] }>()
+const emit = defineEmits<{ sent: [m: Msg]; locate: [id: number]; error: [e: unknown] }>()
 const busy = ref(false),
   canSend = ref(false),
   hasImages = ref(false),
@@ -83,7 +84,8 @@ const buttons = [
 ]
 let editor: Editor
 let nextId = 0
-type Draft = { doc?: JSONContent; photos: Map<number, File> }
+const reply = ref<ReplyPreview>()
+type Draft = { reply?: ReplyPreview; doc?: JSONContent; photos: Map<number, File> }
 const drafts = new Map<number, Draft>()
 function draft(id: number) {
   if (!drafts.has(id)) drafts.set(id, { photos: new Map() })
@@ -186,6 +188,8 @@ watch(
     linkOpen.value = false
     picker.value?.close()
     draft(old).doc = editor.getJSON()
+    draft(old).reply = reply.value
+    reply.value = draft(props.to).reply
     editor.destroy()
     mount()
   },
@@ -251,18 +255,16 @@ function closeLink(remove = false) {
   if (remove) editor.commands.unsetLink()
   editor.commands.focus()
 }
+function cancelReply() {
+  if (busy.value) return
+  reply.value = undefined
+  editor.commands.focus()
+}
 defineExpose({
-  quote(text: string) {
+  quote(source: ReplyPreview) {
     if (busy.value) return
-    const snippet = Array.from(text.replace(/\s+/g, ' ')).slice(0, 160).join('')
-    editor
-      .chain()
-      .insertContentAt(0, {
-        type: 'blockquote',
-        content: [{ type: 'paragraph', content: [{ type: 'text', text: snippet }] }],
-      })
-      .focus('end')
-      .run()
+    reply.value = source
+    editor.commands.focus('end')
   },
 })
 function plain(nodes: JSONContent[]): string[] {
@@ -302,9 +304,10 @@ function payload(to: number) {
   }
   flush()
   if (length > 4000) throw Error('最多输入 4000 字')
+  const replyTo = reply.value?.id
   return simple && !hasImages.value
-    ? { path: 'send', data: { to, kind: 'text', body: simple } }
-    : { path: 'mixed/' + to, data: form }
+    ? { path: 'send', data: { to, kind: 'text', body: simple, replyTo } }
+    : { path: 'mixed/' + to + (replyTo ? '?replyTo=' + replyTo : ''), data: form }
 }
 function lock(value: boolean) {
   busy.value = value
@@ -319,6 +322,7 @@ async function send() {
     const m = await api<Msg>(path, data)
     drafts.delete(to)
     if (to === props.to && !editor.isDestroyed) {
+      reply.value = undefined
       editor.destroy()
       mount()
       editor.commands.focus()
@@ -343,8 +347,16 @@ async function pick(e: Event, image: boolean) {
   if (!f || busy.value) return
   lock(true)
   try {
-    const m = await api<Msg>('send', { to, kind: 'file', body: f.name, size: f.size })
+    const m = await api<Msg>('send', {
+      to,
+      kind: 'file',
+      body: f.name,
+      size: f.size,
+      replyTo: reply.value?.id,
+    })
     files.set(m.id, { file: f, to })
+    draft(to).reply = undefined
+    if (to === props.to) reply.value = undefined
     emit('sent', m)
   } catch (e) {
     emit('error', e)
@@ -355,7 +367,15 @@ async function pick(e: Event, image: boolean) {
 </script>
 <template>
   <div class="composer">
-    <div ref="host" class="draft" :class="{ blank: !canSend }"></div>
+    <ReplyCard
+      v-if="reply"
+      :source="reply"
+      draft
+      :busy="busy"
+      @cancel="cancelReply"
+      @locate="emit('locate', reply?.id || 0)"
+    />
+    <div ref="host" @keydown.esc="cancelReply" class="draft" :class="{ blank: !canSend }"></div>
     <div class="tools" role="toolbar" aria-label="文字格式">
       <button
         v-for="b in buttons"

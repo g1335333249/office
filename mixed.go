@@ -21,6 +21,10 @@ type segment struct {
 }
 
 func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
+	replyTo, ok := uploadReply(w, r)
+	if !ok {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 	reader, e := r.MultipartReader()
 	if e != nil {
@@ -117,7 +121,7 @@ func (a *app) mixed(w http.ResponseWriter, r *http.Request, u user) {
 		reject(w, 400, "格式过于复杂，请精简后发送")
 		return
 	}
-	m := message{From: u.ID, To: pathID(r), Kind: "mixed", Body: string(raw), Size: size}
+	m := message{replyTo: replyTo, From: u.ID, To: pathID(r), Kind: "mixed", Body: string(raw), Size: size}
 	if len(parts) == 1 && parts[0].Image != "" {
 		m.Kind = "image"
 		m.Body = parts[0].Image

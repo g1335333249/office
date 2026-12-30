@@ -290,7 +290,7 @@ func (a *app) readers(w http.ResponseWriter, r *http.Request, u user) {
 func (a *app) groupHistory(w http.ResponseWriter, u user, gid int, before int64) {
 	rows, err := a.db.Query(`SELECT m.id,m.sender,u.display_name,m.kind,m.body,m.size,m.created,
  COALESCE(r.seen,0),(SELECT COUNT(*) FROM receipts WHERE message_id=m.id),
- (SELECT COUNT(seen) FROM receipts WHERE message_id=m.id)
+ (SELECT COUNT(seen) FROM receipts WHERE message_id=m.id),COALESCE(m.reply_to,0)
  FROM members b JOIN conversations c ON c.id=b.conversation_id AND c.kind='group'
  JOIN messages m ON m.conversation_id=c.id AND m.id>b.joined_after
  JOIN users u ON u.id=m.sender LEFT JOIN receipts r ON r.message_id=m.id AND r.user_id=b.user_id
@@ -302,17 +302,17 @@ func (a *app) groupHistory(w http.ResponseWriter, u user, gid int, before int64)
 	list := []message{}
 	for rows.Next() {
 		m := message{To: -gid}
-		if failed(w, rows.Scan(&m.ID, &m.From, &m.Author, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.Total, &m.Read)) {
+		if failed(w, rows.Scan(&m.ID, &m.From, &m.Author, &m.Kind, &m.Body, &m.Size, &m.At, &m.Seen, &m.Total, &m.Read, &m.replyTo)) {
 			return
 		}
 		list = append(list, m)
 	}
 	if !failed(w, rows.Err()) {
-		a.historyPage(w, list)
+		a.historyPage(w, u.ID, list)
 	}
 }
 
-func snapshot(w http.ResponseWriter, tx *sql.Tx, m *message) ([]int, bool) {
+func snapshot(w http.ResponseWriter, tx *sql.Tx, m *message) ([]recipient, bool) {
 	gid := -m.To
 	var id int
 	err := tx.QueryRow("SELECT id FROM conversations WHERE id=? AND kind='group' FOR UPDATE", gid).Scan(&id)
@@ -323,22 +323,23 @@ func snapshot(w http.ResponseWriter, tx *sql.Tx, m *message) ([]int, bool) {
 	if failed(w, err) {
 		return nil, false
 	}
-	rows, err := tx.Query(`SELECT u.id,u.display_name FROM members b JOIN users u ON u.id=b.user_id WHERE b.conversation_id=? AND u.enabled ORDER BY u.id`, gid)
+	rows, err := tx.Query(`SELECT u.id,u.display_name,b.joined_after FROM members b JOIN users u ON u.id=b.user_id WHERE b.conversation_id=? AND u.enabled ORDER BY u.id`, gid)
 	if failed(w, err) {
 		return nil, false
 	}
 	defer rows.Close()
-	var dest []int
+	var dest []recipient
 	for rows.Next() {
 		var uid int
+		var joined int64
 		var name string
-		if failed(w, rows.Scan(&uid, &name)) {
+		if failed(w, rows.Scan(&uid, &name, &joined)) {
 			return nil, false
 		}
 		if uid == m.From {
 			m.Author = name
 		} else {
-			dest = append(dest, uid)
+			dest = append(dest, recipient{uid: uid, joinedAfter: joined})
 		}
 	}
 	if failed(w, rows.Err()) {

@@ -208,6 +208,24 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   const history = await (await get(a, 'chat/-' + id)).json()
   const message = history.find((m) => m.body === '周五例会')
   expect(message.read).toBe(2)
+  // A new member receives the reply, but never the source from before they joined.
+  const forged = {
+    kind: 'text',
+    to: -id,
+    body: '入群后回复',
+    replyTo: old.id,
+    reply: { id: old.id, author: '假冒', text: '伪造原文' },
+  }
+  expect((await post(c, 'send', forged)).status()).toBe(404)
+  const reply = await (await post(a, 'send', forged)).json()
+  expect(reply.reply.text).toBe('仅原成员可见')
+  await expect(
+    b.locator('article').filter({ hasText: forged.body }).locator('.reply-source'),
+  ).toContainText('仅原成员可见')
+  await expect(c.locator('article').filter({ hasText: forged.body }).locator('.reply-source')).toHaveText(
+    '原消息不可见',
+  )
+  expect((await (await get(c, 'chat/-' + id)).json())[0].reply).toEqual({ id: 0 })
   const target = (await (await get(c, 'me')).json()).id
   expect((await change(b, 'dissolve')).status()).toBe(403)
   await button(b, '群聊设置').click()
@@ -337,7 +355,32 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
   await b.keyboard.press('Escape')
   await b.locator('.mixed').click({ button: 'right' })
   await b.getByRole('menuitem', { name: '引用回复' }).click()
-  await expect(b.locator('.draft [contenteditable=true]')).toContainText(/图片前.*图片后/)
+  const editor = b.locator('.draft [contenteditable=true]')
+  const ref = b.locator('.reply-draft')
+  await expect(ref).toContainText(/辛二.*图片前.*图片后/)
+  await expect(ref).toHaveAttribute('contenteditable', 'false')
+  await expect(editor).toHaveText('')
+  await editor.fill('我收到啦')
+  await button(b, '取消引用').click()
+  await expect(editor).toHaveText('我收到啦')
+  await expect(ref).toHaveCount(0)
+  await button(b, '引用回复').click()
+  await b.locator('.person').filter({ hasText: '管理员' }).click()
+  await expect(ref).toHaveCount(0)
+  await b.locator('.person').filter({ hasText: '辛二' }).click()
+  await expect(ref).toContainText('图片前')
+  await expect(editor).toHaveText('我收到啦')
+  await editor.press('Control+a')
+  await button(b, '加粗').click()
+  await button(b, '发送').click()
+  await expect(ref).toHaveCount(0)
+  const response = c.locator('article').filter({ hasText: '我收到啦' })
+  await expect(response.locator('.reply-source')).toContainText(/辛二.*图片前.*图片后/)
+  await expect(response.locator('.mixed')).toHaveText('我收到啦')
+  await response.locator('.reply-source').click()
+  await expect(c.locator('article.highlighted .mixed')).toContainText('图片前')
+  await button(c, '返回回复位置').click()
+  await expect(c.locator('article.highlighted .mixed')).toHaveText('我收到啦')
   const contact = b.locator('.person').filter({ hasText: '辛二' })
   await contact.click({ button: 'right' })
   await b.getByRole('menuitem', { name: '置顶会话' }).click()
@@ -497,4 +540,33 @@ test('rich chat, links, lists and persistent private reactions', async ({ browse
   await expect(box).toContainText('🎉')
   await click('发送')
   await expect(b.locator('article').last()).toContainText('🎉')
+})
+
+test('reply across history pages uses the original message and rejects other conversations', async ({
+  browser,
+}) => {
+  test.setTimeout(90000)
+  const a = await browser.newPage()
+  await login(a, 'admin')
+  const people = await (await a.request.get(base + '/api/people')).json()
+  const to = people.find((p) => p.username === 'li').id
+  const post = (body, extra = {}) =>
+    a.request.post(base + '/api/send', { headers, data: { to, kind: 'text', body, ...extra } })
+  const source = await (await post('只读原消息')).json()
+  const other = people.find((p) => p.username === 'sun').id
+  expect((await post('跨会话', { to: other, replyTo: source.id })).status()).toBe(404)
+  for (let i = 0; i < 61; i++) expect((await post('分页 ' + i)).ok()).toBeTruthy()
+  const reply = await (
+    await post('远处的回复', { replyTo: source.id, reply: { author: '假名字', text: '假内容' } })
+  ).json()
+  expect(reply.reply).toMatchObject({ id: source.id, author: '管理员', text: '只读原消息' })
+  await a.reload()
+  await a.locator('.person').filter({ hasText: '李青' }).click()
+  const card = a.locator('article .reply-source')
+  await expect(card).toContainText('只读原消息')
+  await expect(a.locator('[data-message="' + source.id + '"]')).toHaveCount(0)
+  await card.click()
+  await expect(a.locator('article.highlighted .bubble')).toHaveText('只读原消息')
+  await a.getByRole('button', { name: '返回回复位置' }).click()
+  await expect(a.locator('article.highlighted .bubble')).toHaveText('远处的回复')
 })

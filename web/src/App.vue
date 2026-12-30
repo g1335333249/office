@@ -3,6 +3,7 @@ import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import {
   MessagesSquare,
   SmilePlus,
+  Reply,
   Pin,
   DownloadCloud,
   UsersRound,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-vue-next'
 import { checkUpdates, promptOpen, appVersion, available } from './updates'
 import EmojiPicker from './EmojiPicker.vue'
+import ReplyCard from './ReplyCard.vue'
 import ChatMenu from './ChatMenu.vue'
 import { api, installed, bytes, time, type Msg, type ReactionUpdate, type Person } from './api'
 import { progress, files, signaling, signal, download, cancel } from './transfer'
@@ -131,7 +133,9 @@ function personMenu(e: MouseEvent, p: Person) {
 const reactions = ref<InstanceType<typeof EmojiPicker>>()
 const pending = ref(new Set<number>())
 function updateReactions(change: ReactionUpdate) {
-  const m = messages.value.find((x) => x.id === change.id)
+  const m =
+    visibleMessages.value.find((x) => x.id === change.id) ||
+    messages.value.find((x) => x.id === change.id)
   if (m && (change.reactionVersion || 0) > (m.reactionVersion || 0)) {
     m.reactions = change.reactions
     m.reactionVersion = change.reactionVersion
@@ -169,6 +173,18 @@ function showReactions(el: HTMLElement, m: Msg) {
   )
 }
 watch(selected, () => reactions.value?.close())
+function quote(m: Msg) {
+  const author = m.from === me.value?.id ? me.value.name : m.author || peer.value?.name
+  const body =
+    m.kind === 'mixed'
+      ? (JSON.parse(m.body) as { text?: string }[]).map((p) => p.text || '[图片]').join(' ')
+      : m.kind === 'image'
+        ? '[图片]'
+        : m.body
+  const words = Array.from(body.trim().replace(/\s+/g, ' '))
+  const text = words.slice(0, 160).join('') + (words.length > 160 ? '…' : '')
+  composer.value?.quote({ id: m.id, author, kind: m.kind, text })
+}
 function messageMenu(e: MouseEvent, m: Msg) {
   const items: Action[] = []
   const root = e.currentTarget as HTMLElement
@@ -191,7 +207,7 @@ function messageMenu(e: MouseEvent, m: Msg) {
     else if (online.value && (m.to < 0 || senderOnline(m.from)))
       items.push(['下载文件', () => download(m)])
   }
-  if (peer.value?.enabled) items.push(['引用回复', () => composer.value?.quote(text || '[图片]')])
+  if (peer.value?.enabled) items.push(['引用回复', () => quote(m)])
   if (m.to < 0) items.push(['查看回执', () => (receipt.value = m)])
   items.push(['回到最新消息', scroll])
   menu.value?.open(e, items)
@@ -245,7 +261,61 @@ function refresh() {
   clearTimeout(refreshTimer)
   refreshTimer = window.setTimeout(sync, 120)
 }
+// For distant replies, keep the live conversation intact while showing a single page around the source.
+const contextPage = ref<Msg[]>(),
+  returnTo = ref(0),
+  highlight = ref(0)
+const visibleMessages = computed(() => contextPage.value ?? messages.value)
+let jumpToken = 0,
+  highlightTimer = 0
+function clearJump() {
+  jumpToken++
+  clearTimeout(highlightTimer)
+  highlight.value = 0
+  contextPage.value = undefined
+  returnTo.value = 0
+}
+watch(selected, clearJump)
+function reveal(id: number) {
+  const el = historyBox.value?.querySelector<HTMLElement>('[data-message="' + id + '"]')
+  if (!el) return
+  el.scrollIntoView({ block: 'center' })
+  highlight.value = id
+  clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => (highlight.value = 0), 2200)
+  scheduleRead()
+}
+async function locate(id: number, replyId = 0) {
+  if (!id) return
+  const request = ++jumpToken
+  try {
+    if (messages.value.some((m) => m.id === id)) contextPage.value = undefined
+    else if (!contextPage.value?.some((m) => m.id === id)) {
+      const list = await api<Msg[]>('chat/' + selected.value + '?before=' + (id + 1))
+      if (request !== jumpToken) return
+      if (list[0]?.id !== id) return warn('原消息不可见')
+      contextPage.value = list.reverse()
+    }
+    if (!returnTo.value) returnTo.value = replyId || messages.value.at(-1)?.id || 0
+    await nextTick()
+    if (request === jumpToken) reveal(id)
+  } catch (e) {
+    if (request === jumpToken) warn(e)
+  }
+}
+async function returnToReply() {
+  const id = returnTo.value
+  clearJump()
+  await nextTick()
+  if (messages.value.some((m) => m.id === id)) reveal(id)
+  else scroll()
+}
 function scroll() {
+  if (returnTo.value || contextPage.value) {
+    clearJump()
+    nextTick(scroll)
+    return
+  }
   const el = historyBox.value
   if (el) el.scrollTop = el.scrollHeight
 }
@@ -319,7 +389,7 @@ function receive(m: Msg) {
     const follow = fromMe || !el || el.scrollHeight - el.clientHeight - el.scrollTop < 100
     merge([m])
     nextTick(() => {
-      if (follow) scroll()
+      if (fromMe || (follow && !returnTo.value)) scroll()
       scheduleRead()
     })
   }
@@ -356,7 +426,7 @@ function connect() {
     if (e.type === 'reaction') updateReactions(e.reaction)
     if (e.type === 'message') receive(e.message)
     if (e.type === 'seen') {
-      for (const m of messages.value) {
+      for (const m of contextPage.value ? [...contextPage.value, ...messages.value] : messages.value) {
         if (!e.ids.includes(m.id)) continue
         if (m.to < 0 && m.to === e.to) {
           if (me.value?.id === e.from) m.seen ||= e.seen
@@ -438,7 +508,7 @@ async function mark() {
   reading = true
   try {
     const seen = await api<number>('read', { ids, from })
-    for (const m of messages.value) if (ids.includes(m.id)) m.seen = seen
+    for (const m of visibleMessages.value) if (ids.includes(m.id)) m.seen = seen
     refresh()
   } catch (e) {
     warn(e)
@@ -630,21 +700,23 @@ onMounted(async () => {
             ></template
           >
         </header>
+        <button class="return-reply" v-if="returnTo" @click="returnToReply"><Reply />返回回复位置</button>
         <div
           ref="historyBox"
           class="history"
           @contextmenu.prevent="menu?.open($event, [['回到最新消息', scroll]])"
           @scroll="scheduleRead"
         >
-          <button v-if="more" class="older" :disabled="loading" @click="history(true)">
+          <button v-if="more && !contextPage" class="older" :disabled="loading" @click="history(true)">
             加载更早消息
           </button>
           <div v-if="!messages.length && !loading" class="muted">和 {{ peer.name }} 打个招呼吧</div>
           <article
-            v-for="m in messages"
+            v-for="m in visibleMessages"
+            :data-message="m.id"
             :key="m.id"
             @contextmenu.prevent.stop="messageMenu($event, m)"
-            :class="{ mine: m.from === me.id }"
+            :class="{ mine: m.from === me.id, highlighted: highlight === m.id }"
             :data-unseen="m.from !== me.id && !m.seen ? m.id : undefined"
           >
             <span class="author" v-if="m.to < 0 && m.from !== me.id">{{ m.author }}</span>
@@ -687,6 +759,7 @@ onMounted(async () => {
                 files.has(m.id) ? '请保持此窗口打开，供对方下载' : '本次会话中不可用，请重新发送'
               }}</small>
             </div>
+            <ReplyCard v-if="m.reply" :source="m.reply" @locate="locate(m.reply?.id || 0, m.id)" />
             <div class="reaction-row" v-if="m.reactions?.length">
               <button
                 v-for="g in badges(m)"
@@ -700,6 +773,15 @@ onMounted(async () => {
               </button>
             </div>
             <footer>
+              <button
+                v-if="peer.enabled"
+                aria-label="引用回复"
+                title="引用回复"
+                class="react-action"
+                @click="quote(m)"
+              >
+                <Reply />
+              </button>
               <button
                 aria-label="表情回应"
                 title="表情回应"
@@ -729,7 +811,14 @@ onMounted(async () => {
             </footer>
           </article>
         </div>
-        <Composer ref="composer" v-if="peer.enabled" :to="selected" @error="warn" @sent="receive" />
+        <Composer
+          ref="composer"
+          v-if="peer.enabled"
+          @locate="locate"
+          :to="selected"
+          @error="warn"
+          @sent="receive"
+        />
       </section>
     </template>
   </main>

@@ -18,7 +18,9 @@ export type Person = {
 }
 export type Reaction = { user: number; name: string; emoji: string }
 export type ReactionUpdate = { id: number; reactionVersion?: number; reactions?: Reaction[] }
+export type ReplyPreview = { id: number; author?: string; kind?: string; text?: string }
 export type Msg = ReactionUpdate & {
+  reply?: ReplyPreview
   author?: string
   total: number
   read: number
