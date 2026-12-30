@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod minimize;
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
@@ -80,7 +83,7 @@ fn main() {
                 })
                 .build(app)?;
             let state = Mutex::new((0u32, None::<Instant>));
-            WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+            let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_document_title_changed(move |window, title| {
                     let Some(n) = unread(&title) else { return };
                     let notify = {
@@ -101,6 +104,8 @@ fn main() {
                     }
                 })
                 .build()?;
+            #[cfg(windows)]
+            minimize::install(&window)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -108,9 +113,6 @@ fn main() {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    let _ = window.hide();
-                }
-                WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) => {
                     let _ = window.hide();
                 }
                 _ => {}

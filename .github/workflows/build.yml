@@ -49,12 +49,16 @@ jobs:
           docker restart ci
           curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
           docker logs ci 2>&1 | grep -E 'migrations applied=[1-9][0-9]* new=0'
-      - name: Test direct and group messaging, permissions, read receipts and WebRTC in Chromium
+      - name: Prepare Playwright and runner Chrome
         working-directory: tests
+        timeout-minutes: 4
         run: |
-          npm install --no-save --no-audit --no-fund @playwright/test@1.56.1
-          npx playwright install --with-deps chromium
-          npx playwright test --workers=1 --reporter=line
+          google-chrome --version
+          npm install --no-save --no-audit --no-fund --fetch-retries=2 --fetch-timeout=30000 @playwright/test@1.56.1
+      - name: Test direct and group messaging, permissions, read receipts and WebRTC in Chrome
+        working-directory: tests
+        timeout-minutes: 5
+        run: npx playwright test --workers=1 --reporter=line
       - if: failure()
         run: docker logs ci || true
       - name: Package deployment kit

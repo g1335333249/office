@@ -22,6 +22,7 @@ try {
   Wait-ForWindowState { $process.MainWindowHandle -ne [IntPtr]::Zero }
   $handle = $process.MainWindowHandle
   Start-Sleep -Seconds 2
+  Write-Host "Minimizing $($process.MainWindowTitle) handle $handle"
   # WM_SYSCOMMAND / SC_MINIMIZE
   [void][WindowTest]::PostMessage($handle,0x112,0xF020,0)
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
