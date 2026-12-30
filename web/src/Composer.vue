@@ -221,7 +221,11 @@ function mount() {
   })
   refresh(editor)
 }
-onMounted(mount)
+onMounted(() => {
+  mount()
+  // A leading atom can otherwise become the initial selection and be replaced by typing.
+  if (props.original) editor.commands.focus('end')
+})
 watch(
   () => props.to,
   (_, old) => {
