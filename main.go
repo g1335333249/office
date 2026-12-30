@@ -25,6 +25,7 @@ import (
 )
 
 type app struct {
+	updates      releaseStore
 	db           *sql.DB
 	cache        *redis.Client
 	origin, data string
@@ -88,6 +89,7 @@ func main() {
 	a.db.SetMaxIdleConns(4)
 	a.db.SetConnMaxLifetime(4 * time.Minute)
 	check(initSchema(cfg))
+	check(a.loadRelease())
 	var count int
 	check(a.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count))
 	if count == 0 {
@@ -120,9 +122,12 @@ func (a *app) routes() http.Handler {
 		}
 		out(w, true)
 	})
+	mux.HandleFunc("GET /api/version", a.versionInfo)
+	mux.HandleFunc("GET /api/update/windows", a.manifest)
 	mux.HandleFunc("POST /api/login", a.login)
 	for path, h := range map[string]handler{
-		"GET /api/departments": a.departments, "POST /api/admin/department": a.editDepartment,
+		"POST /api/admin/release": a.publish,
+		"GET /api/departments":    a.departments, "POST /api/admin/department": a.editDepartment,
 		"POST /api/admin/update": a.editUser, "GET /api/avatar/{id}": a.avatar, "POST /api/avatar/{id}": a.avatar,
 		"POST /api/mixed/{id}": a.mixed,
 		"GET /api/groups/{id}": a.groupInfo, "POST /api/groups": a.groupChange,
@@ -156,6 +161,10 @@ func (a *app) routes() http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "private, no-store")
+			if r.URL.Path != "/api/version" && r.URL.Path != "/api/update/windows" && r.URL.Path != "/api/logout" && a.updates.current.Load().blocks(clientVersion(r)) {
+				reject(w, 426, "请更新 Windows 客户端后继续使用")
+				return
+			}
 		}
 		if (r.Method != "GET" && r.Method != "HEAD" || r.URL.Path == "/api/ws") && r.Header.Get("Origin") != a.origin {
 			reject(w, 403, "访问地址与 PUBLIC_ORIGIN 不匹配")

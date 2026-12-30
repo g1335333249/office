@@ -7,3 +7,6 @@ desktop/gen/
 playwright-report/
 test-results/
 .DS_Store
+
+*.key
+desktop/package/

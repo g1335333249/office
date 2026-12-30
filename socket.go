@@ -24,12 +24,13 @@ type event struct {
 	Transfer string        `json:"transfer,omitempty"`
 }
 type client struct {
-	uid   int
-	sid   string
-	token []byte
-	conn  *websocket.Conn
-	queue chan event
-	done  chan struct{}
+	version string
+	uid     int
+	sid     string
+	token   []byte
+	conn    *websocket.Conn
+	queue   chan event
+	done    chan struct{}
 }
 type hub struct {
 	sync.RWMutex
@@ -73,9 +74,14 @@ func (a *app) socket(w http.ResponseWriter, r *http.Request, u user) {
 	if err != nil {
 		return
 	}
-	c := &client{uid: u.ID, sid: random(), token: token(r), conn: ws, queue: make(chan event, 128), done: make(chan struct{})}
+	c := &client{version: clientVersion(r), uid: u.ID, sid: random(), token: token(r), conn: ws, queue: make(chan event, 128), done: make(chan struct{})}
 	h := &a.hub
 	h.Lock()
+	if a.updates.current.Load().blocks(c.version) {
+		h.Unlock()
+		ws.Close()
+		return
+	}
 	if h.clients == nil {
 		h.clients = map[*client]bool{}
 	}

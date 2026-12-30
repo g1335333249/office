@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import ReleaseForm from './ReleaseForm.vue'
 import Departments from './Departments.vue'
 import Avatar from './Avatar.vue'
 import AvatarEdit from './AvatarEdit.vue'
@@ -124,6 +125,7 @@ onUnmounted(() => clearInterval(timer))
           data.redis ? ' Redis' : '进程内存'
         }}　·　流量不含点对点文件</small
       >
+      <ReleaseForm @error="emit('error', $event)" />
       <Departments @error="emit('error', $event)" />
       <h3>添加成员</h3>
       <form @submit.prevent="create" class="add">

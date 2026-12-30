@@ -32,8 +32,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Set version
+        run: node scripts/prepare-version.cjs
       - name: Build web and Linux image, type-check and run Go tests
-        run: docker build -t lanchat:offline .
+        run: docker build --build-arg APP_VERSION="$APP_VERSION" -t lanchat:offline -t "lanchat:$APP_VERSION" .
       - name: Start with existing MySQL and Redis, then verify migration replay
         run: |
           set -eu
@@ -65,19 +67,20 @@ jobs:
         run: |
           mkdir -p kit web-dist
           docker cp ci:/web/. web-dist/
-          docker save lanchat:offline | gzip -1 > kit/lanchat-linux-amd64.tar.gz
+          printf '%s\n' "$APP_VERSION" | tee kit/VERSION web-dist/VERSION
+          docker save lanchat:offline "lanchat:$APP_VERSION" | gzip -1 > "kit/lanchat-v${APP_VERSION}-linux-amd64.tar.gz"
           cp compose.yaml .env.example README.md kit/
           cd kit && sha256sum *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: LanChat-Docker-linux-amd64
+          name: LanChat-v${{ env.APP_VERSION }}-Docker-linux-amd64
           path: kit/
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
-          name: LanChat-Web
+          name: LanChat-v${{ env.APP_VERSION }}-Web
           path: web-dist/
           if-no-files-found: error
 
@@ -92,6 +95,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Set version
+        working-directory: .
+        run: node scripts/prepare-version.cjs
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:
@@ -104,7 +110,7 @@ jobs:
           key: win-x64-${{ hashFiles('desktop/Cargo.toml') }}
       - name: Generate icons and build x64 NSIS installer
         run: |
-          npm install --global @tauri-apps/cli@2
+          npm install --global @tauri-apps/cli@2.13.1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           tauri icon icon.svg
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -115,10 +121,28 @@ jobs:
           if (!(Get-ChildItem target/release/bundle/nsis/*setup.exe)) { throw "Missing installer" }
       - name: Verify minimize and close keep the client running
         run: ../tests/tray.ps1
+      - name: Prepare versioned installers
+        run: |
+          New-Item -ItemType Directory -Path package
+          $base = "LanChat-v$env:APP_VERSION-windows-x64"
+          Copy-Item target/release/lanchat.exe "package/$base.exe"
+          Copy-Item "target/release/bundle/nsis/*_$($env:APP_VERSION)_x64-setup.exe" "package/$base-setup.exe"
+          Get-Item "package/$base-setup.exe"
+      - name: Sign Windows update with the release key
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.LANCHAT_UPDATE_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing update signing key' }
+          $exe = "package/LanChat-v$env:APP_VERSION-windows-x64-setup.exe"
+          tauri signer sign --app-version $env:APP_VERSION --password "" $exe
+          if ($LASTEXITCODE -or !(Test-Path "$exe.sig")) { throw 'Update signing failed' }
+      - name: Verify installer and signed version with the embedded public key
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node ../scripts/verify-update.cjs "package/LanChat-v$env:APP_VERSION-windows-x64-setup.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: LanChat-Windows-x64
-          path: |
-            desktop/target/release/lanchat.exe
-            desktop/target/release/bundle/nsis/*setup.exe
+          name: LanChat-v${{ env.APP_VERSION }}-Windows-x64
+          path: desktop/package/
           if-no-files-found: error

@@ -825,3 +825,83 @@ nav .self {
     padding: 5px;
   }
 }
+.chat-menu {
+  position: fixed;
+  z-index: 6;
+  display: grid;
+  width: 164px;
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 8px 28px #17335824;
+}
+.chat-menu button {
+  justify-content: flex-start;
+  padding: 8px 13px;
+  color: #223855;
+}
+.chat-menu button:hover,
+.pin,
+.updater > svg {
+  color: var(--blue);
+}
+.pin {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.release-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.release-form label > input {
+  margin-top: 4px;
+}
+.release-form input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.release-shade {
+  z-index: 20;
+}
+.updater {
+  overflow: auto;
+  padding: 26px;
+}
+.updater > svg {
+  width: 32px;
+  height: 32px;
+}
+.updater p {
+  margin: 0;
+}
+.updater progress {
+  width: 100%;
+  accent-color: var(--blue);
+}
+.updater a {
+  border-radius: 9px;
+  text-decoration: none;
+}
+.updater .panel-actions {
+  flex-wrap: wrap;
+}
+nav .available {
+  position: relative;
+}
+nav .available::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff6f61;
+}

@@ -3,7 +3,8 @@ WORKDIR /ui
 COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
-RUN npm run build
+ARG APP_VERSION=0.4.0
+RUN VITE_APP_VERSION=$APP_VERSION npm run build
 
 FROM golang:1.25-bookworm AS server
 WORKDIR /src
@@ -11,9 +12,12 @@ COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY *.go ./
 COPY migrations/ migrations/
-RUN go test ./... && CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/lanchat .
+ARG APP_VERSION=0.4.0
+RUN go test ./... && CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -ldflags="-s -w -X main.serverVersion=$APP_VERSION" -o /out/lanchat .
 
 FROM debian:bookworm-slim
+ARG APP_VERSION=0.4.0
+LABEL org.opencontainers.image.version=$APP_VERSION
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /out/lanchat /usr/local/bin/lanchat
 COPY --from=ui /ui/dist/ /web/

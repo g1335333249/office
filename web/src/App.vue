@@ -2,6 +2,8 @@
 import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import {
   MessagesSquare,
+  Pin,
+  DownloadCloud,
   UsersRound,
   UserRoundPlus,
   Search,
@@ -16,7 +18,9 @@ import {
   X,
   MessageCircleMore,
 } from 'lucide-vue-next'
-import { api, bytes, time, type Msg, type Person } from './api'
+import { checkUpdates, promptOpen, appVersion, available } from './updates'
+import ChatMenu from './ChatMenu.vue'
+import { api, installed, bytes, time, type Msg, type Person } from './api'
 import { progress, files, signaling, signal, download, cancel } from './transfer'
 import Avatar from './Avatar.vue'
 import AvatarEdit from './AvatarEdit.vue'
@@ -66,16 +70,97 @@ async function refreshDirectory() {
     warn(e)
   }
 }
+const searchBox = ref<HTMLInputElement>()
+const composer = ref<InstanceType<typeof Composer>>()
+const menu = ref<InstanceType<typeof ChatMenu>>()
+const pins = ref<number[]>([])
+const pinKey = computed(() => 'lanchat.pins.' + me.value?.id)
+watch(pinKey, (key) => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || '[]')
+    pins.value = Array.isArray(stored) ? stored : []
+  } catch {
+    pins.value = []
+  }
+})
+function togglePin(id: number) {
+  pins.value = pins.value.includes(id) ? pins.value.filter((x) => x !== id) : [id, ...pins.value]
+  try {
+    localStorage.setItem(pinKey.value, JSON.stringify(pins.value))
+  } catch {
+    warn('无法保存置顶设置')
+  }
+}
+async function copyText(text: string) {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text)
+      return
+    }
+    const field = document.createElement('textarea')
+    field.value = text
+    document.body.appendChild(field)
+    try {
+      field.select()
+      if (!document.execCommand('copy')) throw Error()
+    } finally {
+      field.remove()
+    }
+  } catch {
+    warn('复制失败，请检查剪贴板权限')
+  }
+}
+type Action = [string, () => void]
+function personMenu(e: MouseEvent, p: Person) {
+  const items: Action[] = [['打开会话', () => choose(p.id)]]
+  if (!(p.admin && !p.listed))
+    items.push([pins.value.includes(p.id) ? '取消置顶' : '置顶会话', () => togglePin(p.id)])
+  if (p.id < 0)
+    items.push([
+      '群聊设置',
+      () => {
+        choose(p.id)
+        groupPanel.value = -p.id
+      },
+    ])
+  else items.push(['复制账号', () => copyText(p.username)])
+  menu.value?.open(e, items)
+}
+function messageMenu(e: MouseEvent, m: Msg) {
+  const items: Action[] = []
+  const root = e.currentTarget as HTMLElement
+  const img =
+    (e.target as HTMLElement).closest('.photo')?.querySelector('img') || root.querySelector('img')
+  const text =
+    m.kind === 'mixed'
+      ? root.querySelector('.mixed')?.textContent?.trim() || ''
+      : m.kind === 'image'
+        ? ''
+        : m.body
+  if (text) items.push([m.kind === 'file' ? '复制文件名' : '复制文字', () => copyText(text)])
+  if (img) items.push(['查看原图', () => (preview.value = img.src)])
+  if (m.kind === 'file' && m.from !== me.value?.id) {
+    if (progress[m.id]?.busy) items.push(['取消下载', () => cancel(m.id)])
+    else if (online.value && (m.to < 0 || senderOnline(m.from)))
+      items.push(['下载文件', () => download(m)])
+  }
+  if (peer.value?.enabled) items.push(['引用回复', () => composer.value?.quote(text || '[图片]')])
+  if (m.to < 0) items.push(['查看回执', () => (receipt.value = m)])
+  items.push(['回到最新消息', scroll])
+  menu.value?.open(e, items)
+}
 const matches = computed(() =>
-  people.value.filter(
-    (p) =>
-      !(p.admin && !p.listed) &&
-      (!department.value ||
-        directory.value.some((d) => d.id === p.department && d.ids.includes(department.value))) &&
-      (p.name + p.username + deptName(p.department))
-        .toLowerCase()
-        .includes(query.value.trim().toLowerCase()),
-  ),
+  people.value
+    .filter(
+      (p) =>
+        !(p.admin && !p.listed) &&
+        (!department.value ||
+          directory.value.some((d) => d.id === p.department && d.ids.includes(department.value))) &&
+        (p.name + p.username + deptName(p.department))
+          .toLowerCase()
+          .includes(query.value.trim().toLowerCase()),
+    )
+    .sort((a, b) => Number(pins.value.includes(b.id)) - Number(pins.value.includes(a.id))),
 )
 const messages = ref<Msg[]>([]),
   historyBox = ref<HTMLElement>(),
@@ -191,7 +276,10 @@ function receive(m: Msg) {
 }
 function connect() {
   socket = new WebSocket(
-    (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws',
+    (location.protocol === 'https:' ? 'wss://' : 'ws://') +
+      location.host +
+      '/api/ws' +
+      (installed ? '?windows=' + encodeURIComponent(installed) : ''),
   )
   signaling((s) => {
     if (!online.value) throw Error('连接已断开')
@@ -204,6 +292,7 @@ function connect() {
   }
   socket.onmessage = ({ data }) => {
     const e = JSON.parse(data)
+    if (e.type === 'release') void checkUpdates()
     if (e.type === 'directory') {
       revision.value++
       void refreshDirectory()
@@ -229,6 +318,7 @@ function connect() {
   }
   socket.onclose = () => {
     online.value = false
+    void checkUpdates()
     setTimeout(async () => {
       try {
         const u = await api<Person>('me')
@@ -280,6 +370,7 @@ async function mark() {
     preview.value ||
     groupPanel.value !== null ||
     receipt.value ||
+    promptOpen.value ||
     reading
   )
     return
@@ -304,7 +395,7 @@ async function mark() {
     window.setTimeout(scheduleRead, 800)
   }
 }
-watch([admin, profile, preview, groupPanel, receipt], scheduleRead)
+watch([admin, profile, preview, groupPanel, receipt, promptOpen], scheduleRead)
 watch(() => people.value.reduce((sum, p) => sum + p.unread, 0), setUnread)
 onOpen(async (id) => {
   if (!me.value) return
@@ -345,6 +436,7 @@ onMounted(async () => {
 })
 </script>
 <template>
+  <ChatMenu ref="menu" />
   <div v-if="notice" class="notice" role="alert">{{ notice }}</div>
   <div v-if="!ready" class="empty">正在连接…</div>
   <main v-else-if="!me" class="login">
@@ -363,6 +455,9 @@ onMounted(async () => {
           placeholder="输入密码"
       /></label>
       <button class="primary" :disabled="busy">登录 <ArrowRight /></button>
+      <button type="button" v-if="installed" @click="checkUpdates(true)">
+        v{{ installed }} · 检查更新
+      </button>
       <small>首次使用请联系管理员开通账号</small>
     </form>
   </main>
@@ -382,6 +477,15 @@ onMounted(async () => {
         <Settings2 />
       </button>
       <span class="grow"></span>
+      <button
+        v-if="installed"
+        :class="{ available }"
+        :title="'检查更新 · v' + installed"
+        aria-label="检查更新"
+        @click="checkUpdates(true)"
+      >
+        <DownloadCloud />
+      </button>
       <button class="self" aria-label="个人资料" @click="profile = true"><Avatar :person="me" /></button>
       <button title="退出登录" aria-label="退出登录" @click="logout"><LogOut /></button>
     </nav>
@@ -395,26 +499,43 @@ onMounted(async () => {
             <UserRoundPlus />
           </button>
         </header>
-        <label class="search"><Search /><input v-model="query" placeholder="搜索联系人或群聊" /></label>
+        <label class="search"
+          ><Search /><input ref="searchBox" v-model="query" placeholder="搜索联系人或群聊"
+        /></label>
         <select v-if="directory.length" class="dept-filter" aria-label="筛选部门" v-model="department">
           <option :value="0">全部联系人和群聊</option>
           <option v-for="d in directory" :key="d.id" :value="d.id">{{ d.path }}</option>
         </select>
-        <button v-for="p in hiddenAdmins" :key="p.id" class="admin-inbox" @click="choose(p.id)">
+        <button
+          v-for="p in hiddenAdmins"
+          :key="p.id"
+          class="admin-inbox"
+          @contextmenu.prevent.stop="personMenu($event, p)"
+          @click="choose(p.id)"
+        >
           <Settings2 />管理消息<em v-if="p.unread">{{ p.unread }}</em>
         </button>
-        <div class="people">
+        <div
+          class="people"
+          @contextmenu.prevent="
+            menu?.open($event, [
+              ['创建群聊', () => (groupPanel = 0)],
+              ['搜索会话', () => searchBox?.focus()],
+            ])
+          "
+        >
           <button
             v-for="p in matches"
             :key="p.id"
             class="person"
+            @contextmenu.prevent.stop="personMenu($event, p)"
             :class="{ chosen: selected === p.id }"
             @click="choose(p.id)"
           >
             <span v-if="p.id < 0" class="avatar group-icon"><UsersRound /></span>
             <Avatar v-else :person="p" presence />
             <span class="grow"
-              ><b>{{ p.name }}</b
+              ><b><Pin class="pin" v-if="pins.includes(p.id)" />{{ p.name }}</b
               ><small>{{
                 p.last || (p.id < 0 ? p.count + ' 人群聊' : deptName(p.department) || '@' + p.username)
               }}</small></span
@@ -456,7 +577,12 @@ onMounted(async () => {
             ></template
           >
         </header>
-        <div ref="historyBox" class="history" @scroll="scheduleRead">
+        <div
+          ref="historyBox"
+          class="history"
+          @contextmenu.prevent="menu?.open($event, [['回到最新消息', scroll]])"
+          @scroll="scheduleRead"
+        >
           <button v-if="more" class="older" :disabled="loading" @click="history(true)">
             加载更早消息
           </button>
@@ -464,6 +590,7 @@ onMounted(async () => {
           <article
             v-for="m in messages"
             :key="m.id"
+            @contextmenu.prevent.stop="messageMenu($event, m)"
             :class="{ mine: m.from === me.id }"
             :data-unseen="m.from !== me.id && !m.seen ? m.id : undefined"
           >
@@ -528,7 +655,7 @@ onMounted(async () => {
             </footer>
           </article>
         </div>
-        <Composer v-if="peer.enabled" :to="selected" @error="warn" @sent="receive" />
+        <Composer ref="composer" v-if="peer.enabled" :to="selected" @error="warn" @sent="receive" />
       </section>
     </template>
   </main>
@@ -541,6 +668,7 @@ onMounted(async () => {
       <AvatarEdit :person="me" @changed="refreshDirectory" @error="warn" />
       <b>{{ me.name }} · @{{ me.username }}</b
       ><small>{{ deptName(me.department) || '未分配部门' }}</small>
+      <small>{{ installed ? 'Windows 客户端 v' + installed : '网页 v' + appVersion }}</small>
     </section>
   </div>
   <GroupPanel

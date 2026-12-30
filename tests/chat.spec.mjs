@@ -78,7 +78,8 @@ test('private chat, receipts, images, RTC download and administration', async ({
     delete window.showSaveFilePicker
   })
   const downloaded = b.waitForEvent('download', { timeout: 40000 })
-  await b.getByRole('button', { name: '下载' }).click()
+  await b.locator('article').filter({ hasText: 'report.bin' }).click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '下载文件' }).click()
   const d = await downloaded
   expect(d.suggestedFilename()).toBe('report.bin')
   expect(file.equals(await readFile(await d.path()))).toBeTruthy()
@@ -150,7 +151,8 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await b.bringToFront()
   await group(b).click()
   await expect(msg).toContainText('1 人已读')
-  await msg.getByRole('button', { name: '查看回执' }).click()
+  await msg.click({ button: 'right' })
+  await a.getByRole('menuitem', { name: '查看回执' }).click()
   await expect(member(a, '林远')).toBeVisible()
   await button(a, '已读 1').click()
   await expect(member(a, '孙岚')).toBeVisible()
@@ -309,6 +311,22 @@ test('directory visibility, nested departments, profiles, inline drafts and noti
   await b.reload()
   await b.locator('.person').filter({ hasText: '辛二' }).click()
   await expect(b.locator('.mixed img')).toBeVisible()
+  await b.locator('.mixed img').click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '查看原图' }).click()
+  await expect(b.getByAltText('原图')).toBeVisible()
+  await b.keyboard.press('Escape')
+  await b.locator('.mixed').click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '引用回复' }).click()
+  await expect(b.locator('textarea')).toHaveValue(/图片前.*图片后/)
+  const contact = b.locator('.person').filter({ hasText: '辛二' })
+  await contact.click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '置顶会话' }).click()
+  await expect(contact.locator('.pin')).toBeVisible()
+  await b.reload()
+  await expect(b.locator('.person').first()).toContainText('辛二')
+  await contact.click({ button: 'right' })
+  await b.getByRole('menuitem', { name: '取消置顶' }).click()
+  await expect(contact.locator('.pin')).toHaveCount(0)
 })
 
 test('saved desktop origin skips chooser and settings can reopen it', async ({ browser }) => {
@@ -330,4 +348,56 @@ test('saved desktop origin skips chooser and settings can reopen it', async ({ b
   await expect(p.getByPlaceholder('输入账号')).toBeVisible()
   await p.goto(entry + '?settings=1')
   await expect(p.locator('input')).toHaveValue(base)
+})
+
+test('desktop release, optional install, enforcement and browser recovery', async ({ browser }) => {
+  const a = await browser.newPage(),
+    d = await browser.newPage()
+  await d.addInitScript(() => {
+    window.__LANCHAT_DESKTOP__ = true
+    window.__LANCHAT_VERSION__ = '0.4.9'
+  })
+  await login(a, 'admin')
+  await login(d, 'li')
+  const version = '0.4.10',
+    url = 'http://jfrog.lan/artifactory/office/app-setup.exe'
+  const data = { version, url, force: true }
+  const publish = base + '/api/admin/release'
+  expect((await d.request.post(publish, { headers, data })).status()).toBe(403)
+  expect(
+    (await a.request.post(publish, { headers, data: { ...data, url: 'file:///bad.exe' } })).status(),
+  ).toBe(400)
+  const button = (page, name) => page.getByRole('button', { name, exact: true })
+  await button(a, '管理后台').click()
+  await a.getByLabel('新版本号').fill(version)
+  await a.getByLabel('更新安装包下载地址').fill(url)
+  await button(a, '发布更新').click()
+  await expect(a.getByText('已发布 v' + version)).toBeVisible()
+  await expect(d.getByText('发现新版本')).toBeVisible()
+  await button(d, '稍后再说').click()
+  await button(d, '检查更新').click()
+  await button(d, '立即更新').click()
+  await expect(d).toHaveTitle('LanChat:install:' + version)
+  await d.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('lanchat-update', { detail: ['invalid', 0] })),
+  )
+  await expect(d.getByRole('status')).toContainText('校验失败')
+  await button(d, '稍后再说').click()
+  await a.getByLabel('强制更新后才能使用客户端').check()
+  a.once('dialog', (x) => x.accept())
+  await button(a, '发布更新').click()
+  await expect(d.getByText('必须更新才能继续使用')).toBeVisible()
+  await expect(d.locator('.shell,.login')).toHaveCount(0)
+  await expect(button(d, '稍后再说')).toHaveCount(0)
+  const client = (v) => ({ headers: { 'User-Agent': 'LanChatDesktop/' + v } })
+  expect((await d.request.get(base + '/api/me', client('0.4.9'))).status()).toBe(426)
+  expect((await d.request.get(base + '/api/me', client(version))).status()).toBe(200)
+  expect((await d.request.get(base + '/api/update/windows', client('0.4.9'))).status()).toBe(200)
+  expect((await a.request.get(base + '/api/me')).status()).toBe(200)
+  a.once('dialog', (x) => x.accept())
+  await button(a, '撤回发布').click()
+  await expect(a.getByText('暂未发布')).toBeVisible()
+  await button(d, '重新检查').click()
+  await expect(d.getByText('已连接', { exact: true })).toBeVisible()
+  expect((await d.request.get(base + '/api/update/windows')).status()).toBe(204)
 })

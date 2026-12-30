@@ -1,3 +1,6 @@
+const w = window as Window & { __LANCHAT_DESKTOP__?: boolean; __LANCHAT_VERSION__?: string }
+export const installed = w.__LANCHAT_DESKTOP__ ? w.__LANCHAT_VERSION__ || '0.3.0' : ''
+export const legacy = !!installed && !w.__LANCHAT_VERSION__
 export type Person = {
   count?: number
   id: number
@@ -38,7 +41,9 @@ export async function api<T = any>(path: string, body?: unknown): Promise<T> {
               ? {}
               : { 'Content-Type': 'application/json' },
         }
+  if (installed) options.headers = { ...options.headers, 'X-LanChat-Version': installed }
   const res = await fetch('/api/' + path, options)
+  if (res.status === 426 && path !== 'version') window.dispatchEvent(new Event('lanchat-check'))
   if (res.status === 401 && !['login', 'me'].includes(path)) location.reload()
   if (!res.ok) throw Error((await res.text()).trim() || '网络请求失败')
   return res.json()

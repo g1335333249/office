@@ -7,9 +7,18 @@ const props = defineProps<{ to: number }>()
 const emit = defineEmits<{ sent: [m: Msg]; error: [e: unknown] }>()
 type Block = { text: string; file?: File; url?: string }
 const drafts = ref<Record<number, Block[]>>({})
-watch(() => props.to, id => { drafts.value[id] ??= [{ text: '' }] }, { immediate: true, flush: 'sync' })
+watch(
+  () => props.to,
+  (id) => {
+    drafts.value[id] ??= [{ text: '' }]
+  },
+  { immediate: true, flush: 'sync' },
+)
 const blocks = computed(() => drafts.value[props.to])
-onUnmounted(()=>{for(const list of Object.values(drafts.value))for(const b of list)if(b.url)URL.revokeObjectURL(b.url)})
+onUnmounted(() => {
+  for (const list of Object.values(drafts.value))
+    for (const b of list) if (b.url) URL.revokeObjectURL(b.url)
+})
 const hasImages = computed(() => blocks.value.length > 1)
 const canSend = computed(() => hasImages.value || blocks.value.some((b) => b.text.trim()))
 const busy = ref(false),
@@ -34,6 +43,19 @@ function focus(index: number, pos = 0) {
     t?.setSelectionRange(pos, pos)
   })
 }
+defineExpose({
+  quote(text: string) {
+    if (busy.value) return
+    const first = blocks.value[0]
+    const prefix = '> ' + Array.from(text.replace(/\s+/g, ' ')).slice(0, 160).join('') + '\n'
+    if (Array.from(first.text + prefix).length > 4000) {
+      emit('error', Error('引用后超过 4000 字'))
+      return
+    }
+    first.text = prefix + first.text
+    focus(0, first.text.length)
+  },
+})
 function insert(pics: File[], index = active) {
   if (!pics.length || busy.value) return
   const list = blocks.value

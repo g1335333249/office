@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod minimize;
+mod updates;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -80,6 +81,7 @@ fn badge(icon: &Image<'_>) -> Image<'static> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| restore(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "打开蓝信", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "更换服务器", true, None::<&str>)?;
@@ -119,9 +121,18 @@ fn main() {
             let recent = Mutex::new(HashMap::<(u32,i64),Instant>::new());
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .visible(false)
-                .initialization_script("Object.defineProperty(window,'__LANCHAT_DESKTOP__',{value:true});")
+                .user_agent(concat!("LanChatDesktop/",env!("CARGO_PKG_VERSION")))
+                .initialization_script(concat!(
+                    "Object.defineProperty(window,'__LANCHAT_DESKTOP__',{value:true});",
+                    "Object.defineProperty(window,'__LANCHAT_VERSION__',{value:'",env!("CARGO_PKG_VERSION"),"'});",
+                    "document.addEventListener('contextmenu',e=>{if(!e.target.closest?.('input,textarea,[contenteditable=true]'))e.preventDefault()},true);"
+                ))
                 .on_document_title_changed(move |window, title| {
-                    if let Some((page, chat)) = route(&title) {
+                    if let Some(v)=title.strip_prefix("LanChat:install:") {
+                        if v.len()<=20 && v.bytes().all(|b|b.is_ascii_digit()||b==b'.'){
+                            updates::start(window,v.to_owned());
+                        }
+                    } else if let Some((page, chat)) = route(&title) {
                         if !alerts.is_checked().unwrap_or(false) { return; }
                         let mut sent = recent.lock().unwrap();
                         sent.retain(|_, t| t.elapsed() < Duration::from_secs(3));

@@ -79,7 +79,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request, u user) {
 	if failed(w, a.db.QueryRow("SELECT COUNT(*),COALESCE(SUM(IF(kind IN ('image','mixed'),size,0)),0) FROM messages").Scan(&total, &images)) {
 		return
 	}
-	if failed(w, a.db.QueryRow("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('users','departments','sessions','conversations','members','messages','receipts','lanchat_migrations')").Scan(&dbSize)) {
+	if failed(w, a.db.QueryRow("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('users','departments','windows_release','sessions','conversations','members','messages','receipts','lanchat_migrations')").Scan(&dbSize)) {
 		return
 	}
 	a.hub.RLock()
