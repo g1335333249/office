@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Avatar from './Avatar.vue'
 import { computed, ref, watch } from 'vue'
 import { X, UserPlus, Search, UsersRound, ArrowLeft } from 'lucide-vue-next'
 import { api, type Person } from './api'
@@ -98,8 +99,7 @@ async function update(action: string, target?: Person) {
         <div class="roster">
           <label v-for="p in candidates" :key="p.id" class="member">
             <input type="checkbox" v-model="picked" :value="p.id" />
-            <span class="avatar">{{ p.name[0] }}</span
-            ><b class="grow">{{ p.name }}</b
+            <Avatar :person="p" /><b class="grow">{{ p.name }}</b
             ><small>@{{ p.username }}</small>
           </label>
           <div v-if="!candidates.length" class="muted">没有可邀请的成员</div>
@@ -126,7 +126,7 @@ async function update(action: string, target?: Person) {
         </div>
         <div class="roster">
           <div class="member" v-for="p in group.members" :key="p.id">
-            <span class="avatar">{{ p.name[0] }}</span>
+            <Avatar :person="p" />
             <div class="grow">
               <b>{{ p.name }}</b> <small>@{{ p.username }}</small
               ><br />

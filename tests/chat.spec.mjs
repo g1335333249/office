@@ -33,13 +33,14 @@ test('private chat, receipts, images, RTC download and administration', async ({
   await login(b, 'wang')
   await login(c, 'li')
   expect((await b.request.get(base + '/api/admin')).status()).toBe(403)
+  await expect(b.locator('.person').filter({ hasText: '管理员' })).toHaveCount(0)
   await a.locator('.person').filter({ hasText: '王宁' }).click()
   await a.locator('textarea').fill('收到请回复')
   await a.locator('textarea').press('Enter')
   await expect(a.locator('article footer')).toContainText('未读')
-  await expect(b.locator('.person em')).toHaveText('1')
+  await expect(b.locator('.admin-inbox em')).toHaveText('1')
   await b.bringToFront()
-  await b.locator('.person').filter({ hasText: '管理员' }).click()
+  await b.locator('.admin-inbox').click()
   await expect(b.locator('article')).toHaveText(/收到请回复/)
   await expect(a.locator('article footer')).toContainText('已读')
   await a.reload()
@@ -54,6 +55,9 @@ test('private chat, receipts, images, RTC download and administration', async ({
     .locator('input[type=file]')
     .first()
     .setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer: png })
+  await expect(a.getByAltText('待发送图片')).toBeVisible()
+  await expect(b.locator('article img')).toHaveCount(0)
+  await a.getByRole('button', { name: '发送', exact: true }).click()
   const image = b.locator('article img')
   await expect(image).toBeVisible()
   const url = await image.getAttribute('src')
@@ -142,7 +146,7 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await send(a, '周五例会')
   const msg = a.locator('article').filter({ hasText: '周五例会' })
   await expect(msg).toContainText('2 人未读')
-  await expect(c).toHaveTitle(/\(1\) 澜信/)
+  await expect(c).toHaveTitle(/\(1\) 蓝信/)
   await b.bringToFront()
   await group(b).click()
   await expect(msg).toContainText('1 人已读')
@@ -155,7 +159,7 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await expect(button(a, '已读 2')).toBeVisible({ timeout: 10000 })
   await button(a, '关闭').click()
   await expect(msg).toContainText('全部已读')
-  await expect(c).toHaveTitle('澜信 · LanChat')
+  await expect(c).toHaveTitle('蓝信 · LanChat')
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
@@ -164,6 +168,9 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
     .locator('input[type=file]')
     .first()
     .setInputFiles({ name: 'group.png', mimeType: 'image/png', buffer: png })
+  await a.locator('textarea').last().fill('群聊图片说明')
+  await button(a, '发送').click()
+  await expect(c.locator('article').filter({ hasText: '群聊图片说明' }).locator('img')).toBeVisible()
   const image = c.locator('article img')
   await expect(image).toBeVisible()
   const url = await image.getAttribute('src')
@@ -202,4 +209,125 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   expect((await change(a, 'leave')).ok()).toBeTruthy()
   expect((await change(c, 'dissolve')).ok()).toBeTruthy()
   await expect(group(b)).toHaveCount(0)
+})
+
+test('directory visibility, nested departments, profiles, inline drafts and notification routing', async ({
+  browser,
+}) => {
+  test.setTimeout(100000)
+  const a = await browser.newPage(),
+    b = await browser.newPage(),
+    c = await browser.newPage()
+  const button = (page, name) => page.getByRole('button', { name, exact: true })
+  const post = (page, path, data) => page.request.post(base + '/api/' + path, { headers, data })
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await login(a, 'admin')
+  await button(a, '管理后台').click()
+  await a.getByPlaceholder('部门名称').fill('总部')
+  await button(a, '新增部门').click()
+  await a.locator('.dept-entry').filter({ hasText: '总部' }).getByText('添加下级').click()
+  await a.getByPlaceholder('部门名称').fill('开发部')
+  await button(a, '新增部门').click()
+  await expect(a.locator('.dept-entry').filter({ hasText: '总部 / 开发部' })).toBeVisible()
+  const depts = await (await a.request.get(base + '/api/departments')).json()
+  const child = depts.find((x) => x.name === '开发部')
+  expect(
+    (await post(a, 'admin/department', { id: child.parent, name: '总部', parent: child.id })).status(),
+  ).toBe(400)
+  for (const [username, name] of [
+    ['lu', '陆一'],
+    ['xin', '辛二'],
+  ]) {
+    expect(
+      (await post(a, 'admin/create', { username, name, password, department: child.id })).ok(),
+    ).toBeTruthy()
+  }
+  await b.addInitScript(() => {
+    window.__LANCHAT_DESKTOP__ = true
+    new MutationObserver(() => {
+      if (document.title.startsWith('LanChat:event:')) window.lastNotice = document.title
+    }).observe(document, { subtree: true, childList: true })
+  })
+  await login(b, 'lu')
+  await login(c, 'xin')
+  await expect(b.locator('.person').filter({ hasText: '管理员' })).toHaveCount(0)
+  await b.getByLabel('筛选部门').selectOption({ label: '总部' })
+  await expect(b.locator('.person').filter({ hasText: '辛二' })).toBeVisible()
+  await button(b, '个人资料').click()
+  await b
+    .getByRole('dialog')
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
+  await expect(b.locator('nav img')).toBeVisible()
+  await button(b, '关闭').click()
+  const user = await (await b.request.get(base + '/api/me')).json()
+  expect((await post(c, 'avatar/' + user.id, png)).status()).toBe(403)
+  expect((await post(b, 'admin/update', user)).status()).toBe(403)
+  const edit = async (name) => a.locator('.row').filter({ hasText: name }).getByText('编辑').click()
+  await edit('管理员')
+  await a.getByLabel('在聊天列表显示管理员').check()
+  await button(a, '保存修改').click()
+  await expect(a.getByRole('dialog')).toHaveCount(0)
+  await b.getByLabel('筛选部门').selectOption('0')
+  await expect(b.locator('.person').filter({ hasText: '管理员' })).toBeVisible()
+  await edit('陆一')
+  await a.getByRole('dialog').getByLabel('姓名').fill('陆三')
+  await a.getByLabel('所属部门').selectOption({ label: '总部' })
+  await button(a, '保存修改').click()
+  await expect(c.locator('.person').filter({ hasText: '陆三' })).toBeVisible()
+  await b.locator('.person').filter({ hasText: '管理员' }).click()
+  await c.locator('.person').filter({ hasText: '陆三' }).click()
+  await c.locator('textarea').fill('图片前')
+  await c.locator('textarea').evaluate(
+    (t, data) => {
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(data)], 'paste.png', { type: 'image/png' }))
+      t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, cancelable: true, bubbles: true }))
+    },
+    [...png],
+  )
+  await expect(c.getByAltText('待发送图片')).toBeVisible()
+  await c.locator('textarea').last().fill('图片后')
+  await c.locator('textarea').last().press('Enter')
+  await expect(c.locator('article')).toHaveCount(0)
+  await button(c, '发送').click()
+  await expect.poll(() => b.evaluate(() => window.lastNotice)).toContain('LanChat:event:')
+  await b.evaluate(() => {
+    const [, , key, id] = window.lastNotice.split(':')
+    window.dispatchEvent(new CustomEvent('lanchat-open', { detail: [Number(key), Number(id)] }))
+  })
+  const article = b.locator('article')
+  await expect(article).toHaveCount(1)
+  await expect(article).toContainText('图片前')
+  await expect(article).toContainText('图片后')
+  await expect(article.locator('img')).toBeVisible()
+  const path = await article.locator('img').getAttribute('src')
+  expect((await a.request.get(base + path)).status()).toBe(404)
+  await b.reload()
+  await b.locator('.person').filter({ hasText: '辛二' }).click()
+  await expect(b.locator('.mixed img')).toBeVisible()
+})
+
+test('saved desktop origin skips chooser and settings can reopen it', async ({ browser }) => {
+  const p = await browser.newPage()
+  const html = await readFile(new URL('../desktop/ui/index.html', import.meta.url), 'utf8')
+  const js = await readFile(new URL('../desktop/ui/connect.js', import.meta.url), 'utf8')
+  await p.route('http://tauri.localhost/**', (r) =>
+    r.request().url().endsWith('connect.js')
+      ? r.fulfill({ contentType: 'application/javascript', body: js })
+      : r.fulfill({ contentType: 'text/html', body: html }),
+  )
+  const entry = 'http://tauri.localhost/index.html'
+  await p.goto(entry)
+  await p.locator('input').fill(base)
+  p.once('dialog', (d) => d.accept())
+  await p.getByRole('button', { name: '连接服务器' }).click()
+  await expect(p.getByPlaceholder('输入账号')).toBeVisible()
+  await p.goto(entry, { waitUntil: 'commit' })
+  await expect(p.getByPlaceholder('输入账号')).toBeVisible()
+  await p.goto(entry + '?settings=1')
+  await expect(p.locator('input')).toHaveValue(base)
 })

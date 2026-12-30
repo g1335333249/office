@@ -42,7 +42,9 @@ onUnmounted(() => {
         <h3 class="grow">消息回执</h3>
         <button aria-label="关闭" @click="emit('close')"><X /></button>
       </header>
-      <div class="quote">{{ message.kind === 'image' ? '[图片]' : message.body }}</div>
+      <div class="quote">
+        {{ message.kind === 'mixed' ? '[图文]' : message.kind === 'image' ? '[图片]' : message.body }}
+      </div>
       <small>按发送时的接收人统计，不含发送者</small>
       <div class="read-tabs">
         <button :aria-pressed="tab === 'pending'" @click="tab = 'pending'">

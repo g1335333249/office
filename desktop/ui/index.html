@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>澜信 · LanChat</title>
+    <title>蓝信 · LanChat</title>
     <style>
       body {
         margin: 0;
@@ -52,12 +52,13 @@
     </style>
   </head>
   <body>
-    <form>
-      <h1>澜信 · LanChat</h1>
+    <form hidden>
+      <h1>蓝信 · LanChat</h1>
       <label
         >内网服务器地址<input type="url" required placeholder="https://chat.example.lan" autofocus
       /></label>
-      <button>连接服务器</button><small>请仅连接管理员提供的可信地址。下次启动会记住该地址。</small>
+      <button>连接服务器</button
+      ><small>请仅连接管理员提供的可信地址。下次启动将直达登录页。可通过托盘菜单更换服务器。</small>
       <p role="alert"></p>
     </form>
     <script src="connect.js"></script>

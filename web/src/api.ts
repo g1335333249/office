@@ -3,6 +3,9 @@ export type Person = {
   id: number
   name: string
   username: string
+  department: number
+  listed: boolean
+  avatar: number
   admin: boolean
   enabled: boolean
   online: boolean
@@ -17,7 +20,7 @@ export type Msg = {
   id: number
   from: number
   to: number
-  kind: 'text' | 'file' | 'image'
+  kind: 'text' | 'file' | 'image' | 'mixed'
   body: string
   size: number
   seen: number
@@ -29,8 +32,11 @@ export async function api<T = any>(path: string, body?: unknown): Promise<T> {
       ? {}
       : {
           method: 'POST',
-          body: body instanceof Blob ? body : JSON.stringify(body),
-          headers: body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+          body: body instanceof Blob || body instanceof FormData ? body : JSON.stringify(body),
+          headers:
+            body instanceof Blob || body instanceof FormData
+              ? {}
+              : { 'Content-Type': 'application/json' },
         }
   const res = await fetch('/api/' + path, options)
   if (res.status === 401 && !['login', 'me'].includes(path)) location.reload()

@@ -66,7 +66,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request, u user) {
 	users := []user{}
 	for rows.Next() {
 		var p user
-		if failed(w, rows.Scan(&p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled)) {
+		if failed(w, rows.Scan(&p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled, &p.Department, &p.Listed, &p.Avatar)) {
 			return
 		}
 		p.Online = online[p.ID]
@@ -76,10 +76,10 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request, u user) {
 		return
 	}
 	var total, images, dbSize int64
-	if failed(w, a.db.QueryRow("SELECT COUNT(*),COALESCE(SUM(IF(kind='image',size,0)),0) FROM messages").Scan(&total, &images)) {
+	if failed(w, a.db.QueryRow("SELECT COUNT(*),COALESCE(SUM(IF(kind IN ('image','mixed'),size,0)),0) FROM messages").Scan(&total, &images)) {
 		return
 	}
-	if failed(w, a.db.QueryRow("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('users','sessions','conversations','members','messages','receipts','lanchat_migrations')").Scan(&dbSize)) {
+	if failed(w, a.db.QueryRow("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('users','departments','sessions','conversations','members','messages','receipts','lanchat_migrations')").Scan(&dbSize)) {
 		return
 	}
 	a.hub.RLock()

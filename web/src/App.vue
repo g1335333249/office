@@ -7,9 +7,6 @@ import {
   Search,
   LogOut,
   Settings2,
-  Send,
-  ImagePlus,
-  Paperclip,
   Download,
   FileText,
   ArrowLeft,
@@ -21,6 +18,12 @@ import {
 } from 'lucide-vue-next'
 import { api, bytes, time, type Msg, type Person } from './api'
 import { progress, files, signaling, signal, download, cancel } from './transfer'
+import Avatar from './Avatar.vue'
+import AvatarEdit from './AvatarEdit.vue'
+import Composer from './Composer.vue'
+import Mixed from './Mixed.vue'
+import { announce, setUnread, onOpen } from './desktop'
+import { directory, deptName, loadDepartments } from './directory'
 import Admin from './Admin.vue'
 import GroupPanel from './GroupPanel.vue'
 import Readers from './Readers.vue'
@@ -51,20 +54,35 @@ const people = ref<Person[]>([]),
   query = ref(''),
   online = ref(false)
 const peer = computed(() => people.value.find((p) => p.id === selected.value))
+const profile = ref(false),
+  department = ref(0)
+const hiddenAdmins = computed(() => people.value.filter((p) => p.admin && !p.listed))
+async function refreshDirectory() {
+  try {
+    const [self] = await Promise.all([api<Person>('me'), loadDepartments(), sync()])
+    me.value = self
+    if (!directory.value.some((d) => d.id === department.value)) department.value = 0
+  } catch (e) {
+    warn(e)
+  }
+}
 const matches = computed(() =>
-  people.value.filter((p) =>
-    (p.name + p.username).toLowerCase().includes(query.value.trim().toLowerCase()),
+  people.value.filter(
+    (p) =>
+      !(p.admin && !p.listed) &&
+      (!department.value ||
+        directory.value.some((d) => d.id === p.department && d.ids.includes(department.value))) &&
+      (p.name + p.username + deptName(p.department))
+        .toLowerCase()
+        .includes(query.value.trim().toLowerCase()),
   ),
 )
 const messages = ref<Msg[]>([]),
   historyBox = ref<HTMLElement>(),
-  draft = ref(''),
   more = ref(false),
   loading = ref(false),
   preview = ref(''),
   notice = ref('')
-const imageInput = ref<HTMLInputElement>(),
-  fileInput = ref<HTMLInputElement>()
 let socket: WebSocket,
   refreshTimer = 0,
   noticeTimer = 0,
@@ -143,12 +161,23 @@ function choose(id: number) {
   generation++
   selected.value = id
   messages.value = []
-  draft.value = ''
   more.value = false
   void history()
 }
 function receive(m: Msg) {
   const fromMe = m.from === me.value?.id
+  if (
+    !fromMe &&
+    (document.hidden ||
+      !document.hasFocus() ||
+      admin.value ||
+      profile.value ||
+      groupPanel.value !== null ||
+      receipt.value ||
+      preview.value ||
+      selected.value !== (m.to < 0 ? m.to : m.from))
+  )
+    announce(m)
   if ((m.to < 0 || fromMe ? m.to : m.from) === selected.value) {
     const el = historyBox.value
     const follow = fromMe || !el || el.scrollHeight - el.clientHeight - el.scrollTop < 100
@@ -170,11 +199,15 @@ function connect() {
   })
   socket.onopen = () => {
     online.value = true
-    void sync()
+    void refreshDirectory()
     void history()
   }
   socket.onmessage = ({ data }) => {
     const e = JSON.parse(data)
+    if (e.type === 'directory') {
+      revision.value++
+      void refreshDirectory()
+    }
     if (e.type === 'sync') refresh()
     if (e.type === 'group') {
       if (groupPanel.value === -e.to) revision.value++
@@ -228,56 +261,6 @@ async function logout() {
     warn(e)
   }
 }
-async function sendText() {
-  const body = draft.value.trim(),
-    to = selected.value
-  if (!body || busy.value || !to) return
-  busy.value = true
-  try {
-    const m = await api<Msg>('send', { to, kind: 'text', body })
-    if (to === selected.value && draft.value.trim() === body) draft.value = ''
-    receive(m)
-  } catch (e) {
-    warn(e)
-  } finally {
-    busy.value = false
-  }
-}
-function keydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault()
-    void sendText()
-  }
-}
-async function attach(f?: File, image = false) {
-  const to = selected.value
-  if (!f || !to || busy.value) return
-  busy.value = true
-  try {
-    if (image && f.size > 10485760) throw Error('图片最大 10 MiB')
-    const m = await (image
-      ? api<Msg>('image/' + to, f)
-      : api<Msg>('send', { to, kind: 'file', body: f.name, size: f.size }))
-    if (!image) files.set(m.id, { file: f, to })
-    receive(m)
-  } catch (e) {
-    warn(e)
-  } finally {
-    busy.value = false
-  }
-}
-function pick(e: Event, image: boolean) {
-  const input = e.target as HTMLInputElement
-  void attach(input.files?.[0], image)
-  input.value = ''
-}
-function paste(e: ClipboardEvent) {
-  const f = e.clipboardData?.files[0]
-  if (f?.type.startsWith('image/')) {
-    e.preventDefault()
-    void attach(f, true)
-  }
-}
 let readTimer = 0,
   reading = false
 function scheduleRead() {
@@ -293,6 +276,7 @@ async function mark() {
     admin.value ||
     document.hidden ||
     !document.hasFocus() ||
+    profile.value ||
     preview.value ||
     groupPanel.value !== null ||
     receipt.value ||
@@ -320,22 +304,30 @@ async function mark() {
     window.setTimeout(scheduleRead, 800)
   }
 }
-watch([admin, preview, groupPanel, receipt], scheduleRead)
-// The native shell observes a numeric title. Remote pages have no desktop IPC access.
-let titleTimer = 0
-watch(
-  () => people.value.reduce((sum, p) => sum + p.unread, 0),
-  (n) => {
-    clearTimeout(titleTimer)
-    titleTimer = window.setTimeout(() => {
-      document.title = (n ? '(' + n + ') ' : '') + '澜信 · LanChat'
-    }, 500)
-  },
-)
+watch([admin, profile, preview, groupPanel, receipt], scheduleRead)
+watch(() => people.value.reduce((sum, p) => sum + p.unread, 0), setUnread)
+onOpen(async (id) => {
+  if (!me.value) return
+  if (!people.value.some((p) => p.id === id)) await sync()
+  if (!people.value.some((p) => p.id === id)) return
+  profile.value = false
+  groupPanel.value = null
+  receipt.value = undefined
+  preview.value = ''
+  department.value = 0
+  query.value = ''
+  choose(id)
+  await nextTick()
+  scroll()
+  scheduleRead()
+})
 onMounted(async () => {
   try {
-    me.value = await api('me')
-    connect()
+    if (location.search === '?login') window.history.replaceState(null, '', '/')
+    else {
+      me.value = await api('me')
+      connect()
+    }
   } catch {
   } finally {
     ready.value = true
@@ -344,6 +336,7 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', scheduleRead)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      profile.value = false
       preview.value = ''
       groupPanel.value = null
       receipt.value = undefined
@@ -356,7 +349,7 @@ onMounted(async () => {
   <div v-if="!ready" class="empty">正在连接…</div>
   <main v-else-if="!me" class="login">
     <form class="login-card" @submit.prevent="login">
-      <div class="brand"><MessagesSquare /> 澜信 <small>LanChat</small></div>
+      <div class="brand"><MessagesSquare /> 蓝信 <small>LanChat</small></div>
       <h1>登录内网工作台</h1>
       <label
         >账号<input v-model.trim="username" required autocomplete="username" placeholder="输入账号"
@@ -375,7 +368,7 @@ onMounted(async () => {
   </main>
   <main v-else class="shell" :class="{ talking: selected && !admin }">
     <nav>
-      <div class="brand" title="澜信 LanChat"><MessagesSquare /></div>
+      <div class="brand" title="蓝信 LanChat"><MessagesSquare /></div>
       <button title="消息" aria-label="消息" :class="{ active: !admin }" @click="admin = false">
         <MessageCircleMore />
       </button>
@@ -389,7 +382,7 @@ onMounted(async () => {
         <Settings2 />
       </button>
       <span class="grow"></span>
-      <span class="avatar" :title="me.name">{{ me.name[0] }}</span>
+      <button class="self" aria-label="个人资料" @click="profile = true"><Avatar :person="me" /></button>
       <button title="退出登录" aria-label="退出登录" @click="logout"><LogOut /></button>
     </nav>
     <Admin v-if="admin" @error="warn" />
@@ -403,6 +396,13 @@ onMounted(async () => {
           </button>
         </header>
         <label class="search"><Search /><input v-model="query" placeholder="搜索联系人或群聊" /></label>
+        <select v-if="directory.length" class="dept-filter" aria-label="筛选部门" v-model="department">
+          <option :value="0">全部联系人和群聊</option>
+          <option v-for="d in directory" :key="d.id" :value="d.id">{{ d.path }}</option>
+        </select>
+        <button v-for="p in hiddenAdmins" :key="p.id" class="admin-inbox" @click="choose(p.id)">
+          <Settings2 />管理消息<em v-if="p.unread">{{ p.unread }}</em>
+        </button>
         <div class="people">
           <button
             v-for="p in matches"
@@ -412,12 +412,12 @@ onMounted(async () => {
             @click="choose(p.id)"
           >
             <span v-if="p.id < 0" class="avatar group-icon"><UsersRound /></span>
-            <span v-else class="avatar" :class="'color' + (p.id % 4)"
-              >{{ p.name[0] }}<i v-if="p.online"
-            /></span>
+            <Avatar v-else :person="p" presence />
             <span class="grow"
               ><b>{{ p.name }}</b
-              ><small>{{ p.last || (p.id < 0 ? p.count + ' 人群聊' : '@' + p.username) }}</small></span
+              ><small>{{
+                p.last || (p.id < 0 ? p.count + ' 人群聊' : deptName(p.department) || '@' + p.username)
+              }}</small></span
             >
             <span class="right"
               ><small>{{ p.at ? time(p.at) : '' }}</small
@@ -431,7 +431,7 @@ onMounted(async () => {
       </aside>
       <section v-if="!peer" class="empty welcome">
         <MessagesSquare />
-        <h2>澜信</h2>
+        <h2>蓝信</h2>
         选择联系人开始聊天
       </section>
       <section v-else class="thread">
@@ -451,7 +451,9 @@ onMounted(async () => {
             ><small :class="{ connected: peer.online }">{{
               !peer.enabled ? '已停用' : peer.online ? '在线' : '离线'
             }}</small
-            ><span class="grow" /><small>@{{ peer.username }}</small></template
+            ><span class="grow" /><small class="dept-label"
+              >{{ deptName(peer.department) }} @{{ peer.username }}</small
+            ></template
           >
         </header>
         <div ref="historyBox" class="history" @scroll="scheduleRead">
@@ -470,6 +472,12 @@ onMounted(async () => {
             <button v-else-if="m.kind === 'image'" class="photo" @click="preview = '/api/image/' + m.id">
               <img :src="'/api/image/' + m.id" alt="聊天图片" @load="scheduleRead" />
             </button>
+            <Mixed
+              v-else-if="m.kind === 'mixed'"
+              :message="m"
+              @preview="preview = $event"
+              @loaded="scheduleRead"
+            />
             <div v-else class="file">
               <FileText />
               <div class="grow">
@@ -482,7 +490,7 @@ onMounted(async () => {
                   v-else
                   aria-label="下载"
                   title="下载"
-                  :disabled="!senderOnline(m.from) || !online"
+                  :disabled="(!senderOnline(m.from) && m.to > 0) || !online"
                   @click="download(m)"
                 >
                   <Download />
@@ -490,7 +498,7 @@ onMounted(async () => {
                 <small
                   >{{
                     progress[m.id]?.status ||
-                    (senderOnline(m.from) ? '点击下载，需发送页面保持打开' : '发送者离线')
+                    (m.to < 0 || senderOnline(m.from) ? '点击下载，需发送页面保持打开' : '发送者离线')
                   }}
                   {{ progress[m.id]?.busy ? progress[m.id].percent + '%' : '' }}</small
                 >
@@ -520,40 +528,21 @@ onMounted(async () => {
             </footer>
           </article>
         </div>
-        <div class="composer" v-if="peer.enabled">
-          <div class="tools">
-            <button aria-label="发送图片" title="发送图片" :disabled="busy" @click="imageInput?.click()">
-              <ImagePlus />
-            </button>
-            <input
-              hidden
-              ref="imageInput"
-              type="file"
-              accept="image/jpeg,image/png,image/gif"
-              @change="pick($event, true)"
-            />
-            <button aria-label="发送文件" title="发送文件" :disabled="busy" @click="fileInput?.click()">
-              <Paperclip />
-            </button>
-            <input hidden ref="fileInput" type="file" @change="pick($event, false)" />
-          </div>
-          <textarea
-            v-model="draft"
-            maxlength="4000"
-            placeholder="输入消息…"
-            @keydown="keydown"
-            @paste="paste"
-          />
-          <div class="actions">
-            <small>Enter 发送，Shift + Enter 换行</small
-            ><button class="primary" :disabled="!draft.trim() || busy" @click="sendText">
-              <Send />发送
-            </button>
-          </div>
-        </div>
+        <Composer v-if="peer.enabled" :to="selected" @error="warn" @sent="receive" />
       </section>
     </template>
   </main>
+  <div v-if="profile && me" class="shade" @click.self="profile = false">
+    <section class="panel" role="dialog" aria-label="个人资料">
+      <header>
+        <h3>个人资料</h3>
+        <button aria-label="关闭" @click="profile = false"><X /></button>
+      </header>
+      <AvatarEdit :person="me" @changed="refreshDirectory" @error="warn" />
+      <b>{{ me.name }} · @{{ me.username }}</b
+      ><small>{{ deptName(me.department) || '未分配部门' }}</small>
+    </section>
+  </div>
   <GroupPanel
     v-if="me && groupPanel !== null"
     :id="groupPanel"

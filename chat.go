@@ -42,11 +42,11 @@ func dm(i, j int) string { return fmt.Sprintf("%d:%d", min(i, j), max(i, j)) }
 func (a *app) people(w http.ResponseWriter, r *http.Request, u user) {
 	rows, err := a.db.Query(`SELECT `+cols+`,
  (SELECT COUNT(*) FROM receipts r JOIN messages x ON r.message_id=x.id WHERE x.conversation_id=c.id AND r.user_id=? AND r.seen IS NULL),
- COALESCE(CASE m.kind WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
+ COALESCE(CASE m.kind WHEN 'mixed' THEN '[图文]' WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
  COALESCE(m.created,0)
  FROM users u LEFT JOIN conversations c ON c.dm_key=CONCAT(LEAST(?,u.id),':',GREATEST(?,u.id))
  LEFT JOIN messages m ON m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=c.id)
- WHERE u.id<>? AND (u.enabled OR c.id IS NOT NULL) ORDER BY m.created DESC,u.id`, u.ID, u.ID, u.ID, u.ID)
+ WHERE u.id<>? AND (NOT u.is_admin OR u.listed OR c.id IS NOT NULL) AND (u.enabled OR c.id IS NOT NULL) ORDER BY m.created DESC,u.id`, u.ID, u.ID, u.ID, u.ID)
 	if failed(w, err) {
 		return
 	}
@@ -55,7 +55,7 @@ func (a *app) people(w http.ResponseWriter, r *http.Request, u user) {
 	online := a.hub.online()
 	for rows.Next() {
 		var p person
-		if failed(w, rows.Scan(&p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled, &p.Unread, &p.Last, &p.At)) {
+		if failed(w, rows.Scan(&p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled, &p.Department, &p.Listed, &p.Avatar, &p.Unread, &p.Last, &p.At)) {
 			return
 		}
 		p.Online = online[p.ID]
@@ -306,9 +306,10 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request, u user) {
 	keep = a.save(w, message{From: u.ID, To: pathID(r), Kind: "image", Body: filepath.Base(f.Name()) + "." + kind, Size: n})
 }
 func (a *app) image(w http.ResponseWriter, r *http.Request, u user) {
-	var name string
-	err := a.db.QueryRow(`SELECT m.body FROM messages m JOIN members b ON b.conversation_id=m.conversation_id WHERE b.user_id=? AND m.id>b.joined_after AND m.id=? AND m.kind='image'`, u.ID, pathID(r)).Scan(&name)
-	if err != nil {
+	var name, kind string
+	err := a.db.QueryRow(`SELECT m.kind,m.body FROM messages m JOIN members b ON b.conversation_id=m.conversation_id WHERE b.user_id=? AND m.id>b.joined_after AND m.id=? AND m.kind IN ('image','mixed')`, u.ID, pathID(r)).Scan(&kind, &name)
+	name = imageKey(kind, name, r.URL.Query().Get("part"))
+	if err != nil || name == "" {
 		http.NotFound(w, r)
 		return
 	}

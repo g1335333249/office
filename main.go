@@ -33,12 +33,15 @@ type app struct {
 	attempts     map[string]int
 }
 type user struct {
-	ID       int    `json:"id"`
-	Name     string `json:"name"`
-	Username string `json:"username"`
-	Admin    bool   `json:"admin"`
-	Enabled  bool   `json:"enabled"`
-	Online   bool   `json:"online"`
+	Department int    `json:"department"`
+	Listed     bool   `json:"listed"`
+	Avatar     int    `json:"avatar"`
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	Username   string `json:"username"`
+	Admin      bool   `json:"admin"`
+	Enabled    bool   `json:"enabled"`
+	Online     bool   `json:"online"`
 }
 type handler func(http.ResponseWriter, *http.Request, user)
 
@@ -88,7 +91,7 @@ func main() {
 	var count int
 	check(a.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count))
 	if count == 0 {
-		check(a.addUser("admin", "管理员", os.Getenv("ADMIN_PASSWORD"), true))
+		check(a.addUser("admin", "管理员", os.Getenv("ADMIN_PASSWORD"), true, 0))
 	}
 	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
 		a.cache = redis.NewClient(&redis.Options{Addr: addr, Username: os.Getenv("REDIS_USER"), Password: os.Getenv("REDIS_PASSWORD"), MaxRetries: -1})
@@ -119,6 +122,9 @@ func (a *app) routes() http.Handler {
 	})
 	mux.HandleFunc("POST /api/login", a.login)
 	for path, h := range map[string]handler{
+		"GET /api/departments": a.departments, "POST /api/admin/department": a.editDepartment,
+		"POST /api/admin/update": a.editUser, "GET /api/avatar/{id}": a.avatar, "POST /api/avatar/{id}": a.avatar,
+		"POST /api/mixed/{id}": a.mixed,
 		"GET /api/groups/{id}": a.groupInfo, "POST /api/groups": a.groupChange,
 		"GET /api/readers/{id}": a.readers,
 		"GET /api/me":           func(w http.ResponseWriter, r *http.Request, u user) { out(w, u) },
@@ -188,16 +194,16 @@ func token(r *http.Request) []byte {
 	return digest(c.Value)
 }
 
-const cols = "u.id,u.display_name,u.username,u.is_admin,u.enabled"
+const cols = "u.id,u.display_name,u.username,u.is_admin,u.enabled,COALESCE(u.department_id,0),u.listed,u.avatar_version"
 
 func (a *app) current(r *http.Request) (u user, err error) {
-	err = a.db.QueryRow("SELECT "+cols+" FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.token=? AND s.expires>UTC_TIMESTAMP() AND u.enabled", token(r)).Scan(&u.ID, &u.Name, &u.Username, &u.Admin, &u.Enabled)
+	err = a.db.QueryRow("SELECT "+cols+" FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.token=? AND s.expires>UTC_TIMESTAMP() AND u.enabled", token(r)).Scan(&u.ID, &u.Name, &u.Username, &u.Admin, &u.Enabled, &u.Department, &u.Listed, &u.Avatar)
 	return
 }
 
 var valid = regexp.MustCompile(`^[a-zA-Z0-9_.-]{2,40}$`)
 
-func (a *app) addUser(login, name, pw string, admin bool) error {
+func (a *app) addUser(login, name, pw string, admin bool, dept int) error {
 	if !valid.MatchString(login) || strings.TrimSpace(name) == "" || len([]rune(name)) > 60 || len(pw) < 10 || len(pw) > 72 {
 		return errors.New("用户名需为 2–40 位字母、数字、点、下划线或短横线，姓名 1–60 字，密码 10–72 字节")
 	}
@@ -205,7 +211,7 @@ func (a *app) addUser(login, name, pw string, admin bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec("INSERT INTO users(username,display_name,password_hash,is_admin) VALUES(?,?,?,?)", login, name, hash, admin)
+	_, err = a.db.Exec("INSERT INTO users(username,display_name,password_hash,is_admin,department_id) VALUES(?,?,?,?,NULLIF(?,0))", login, name, hash, admin, dept)
 	if err != nil {
 		return errors.New("账号重复或无法创建")
 	}
@@ -230,7 +236,10 @@ func (a *app) allow(ip, login string) bool {
 	return a.attempts[key] <= 10
 }
 
-type credentials struct{ Username, Name, Password string }
+type credentials struct {
+	Username, Name, Password string
+	Department               int
+}
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	var in credentials
@@ -272,7 +281,7 @@ func (a *app) create(w http.ResponseWriter, r *http.Request, u user) {
 	if !decode(w, r, &c) {
 		return
 	}
-	if err := a.addUser(c.Username, c.Name, c.Password, false); err != nil {
+	if err := a.addUser(c.Username, c.Name, c.Password, false, c.Department); err != nil {
 		reject(w, 400, err.Error())
 		return
 	}

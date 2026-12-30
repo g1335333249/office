@@ -16,7 +16,7 @@ public static class WindowTest {
       if (owner != pid || !IsWindowVisible(hwnd)) return true;
       var title = new System.Text.StringBuilder(256);
       GetWindowText(hwnd, title, title.Capacity);
-      if (title.ToString() != "澜信 · LanChat") return true;
+      if (title.ToString() != "蓝信 · LanChat") return true;
       found = hwnd;
       return false;
     }, IntPtr.Zero);
@@ -58,18 +58,27 @@ try {
   [void][WindowTest]::GetClassName($handle, $className, 256)
   Write-Host "Class $className, responding $($process.Responding)"
   if ($className.ToString() -eq 'Tao Thread Event Target') { throw 'Unexpected event window' }
-  Write-Host "Minimizing 澜信 · LanChat handle $handle"
+  Write-Host "Minimizing 蓝信 · LanChat handle $handle"
   # WM_SYSCOMMAND / SC_MINIMIZE
   if (![WindowTest]::PostMessage($handle,0x112,0xF020,0)) { throw "Cannot send minimize" }
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
   Write-Host 'Minimize hid the window'
-  [void][WindowTest]::ShowWindowAsync($handle,9)
+  $second = Start-Process -FilePath (Resolve-Path 'target/release/lanchat.exe') -PassThru
+  if (!$second.WaitForExit(15000)) {
+    Stop-Process -Id $second.Id
+    throw 'A second instance stayed open'
+  }
   Wait-ForWindowState { [WindowTest]::IsWindowVisible($handle) }
+  Write-Host 'Second launch restored original chat window'
   if (![WindowTest]::PostMessage($handle,0x10,0,0)) { throw "Cannot send close" }
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
   Start-Sleep -Seconds 1
   if ($process.HasExited) { throw 'Close terminated the app' }
   Write-Host 'Close hid the window and kept the process alive'
+  # Exercise the exact same UI-thread message used by the tray and toast handlers.
+  if (![WindowTest]::PostMessage($handle,0x8461,0,0)) { throw 'Cannot request restore' }
+  Wait-ForWindowState { [WindowTest]::IsWindowVisible($handle) }
+  Write-Host 'Tray restore message displayed the original window'
 } finally {
   if (!$process.HasExited) { Stop-Process -Id $process.Id }
 }

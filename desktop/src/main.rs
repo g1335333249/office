@@ -3,24 +3,50 @@
 #[cfg(windows)]
 mod minimize;
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_notification::NotificationExt;
+use tauri_winrt_notification::Toast;
 
-const TITLE: &str = "澜信 · LanChat";
+const TITLE: &str = "蓝信 · LanChat";
 
-fn restore(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+fn restore(_app: &AppHandle) {
+    minimize::restore();
+}
+
+fn route(title: &str) -> Option<(u32, i64)> {
+    let mut fields = title.strip_prefix("LanChat:event:")?.split(':');
+    let page = fields.next()?.parse::<u32>().ok()?;
+    let chat = fields.next()?.parse::<i64>().ok()?;
+    fields.next()?.parse::<u64>().ok()?;
+    if fields.next().is_some() || page == 0 || chat == 0 || chat.unsigned_abs() > 9007199254740991 {
+        return None;
     }
+    Some((page, chat))
+}
+
+fn notify(app: AppHandle, page: u32, chat: i64) {
+    let body = if chat < 0 { "收到新群消息，点击打开群聊" } else { "收到新消息，点击打开会话" };
+    let _ = Toast::new("local.lanchat.desktop")
+        .title("蓝信")
+        .text1(body)
+        .on_activated(move |_| {
+            restore(&app);
+            if let Some(window) = app.get_webview_window("main") {
+                // Numeric values only. Stale callbacks cannot navigate a different page.
+                let _ = window.eval(&format!(
+                    "window.dispatchEvent(new CustomEvent('lanchat-open',{{detail:[{page},{chat}]}}))"
+                ));
+            }
+            Ok(())
+        })
+        .show();
 }
 
 // The server UI has no Tauri permissions. Only accept a bounded unread count,
@@ -29,7 +55,7 @@ fn unread(title: &str) -> Option<u32> {
     if title == TITLE {
         return Some(0);
     }
-    let n = title.strip_prefix('(')?.strip_suffix(") 澜信 · LanChat")?;
+    let n = title.strip_prefix('(')?.strip_suffix(") 蓝信 · LanChat")?;
     n.parse().ok()
 }
 
@@ -53,12 +79,13 @@ fn badge(icon: &Image<'_>) -> Image<'static> {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| restore(app)))
         .setup(|app| {
-            let open = MenuItem::with_id(app, "open", "打开澜信", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "打开蓝信", true, None::<&str>)?;
+            let settings = MenuItem::with_id(app, "settings", "更换服务器", true, None::<&str>)?;
             let alerts = CheckMenuItem::with_id(app, "alerts", "消息提醒", true, true, None::<&str>)?;
-            let exit = MenuItem::with_id(app, "quit", "退出澜信", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &alerts, &exit])?;
+            let exit = MenuItem::with_id(app, "quit", "退出蓝信", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &alerts, &settings, &exit])?;
             let image = app.default_window_icon().expect("missing icon");
             let icon = Image::new_owned(image.rgba().to_vec(), image.width(), image.height());
             let active = badge(&icon);
@@ -69,39 +96,42 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => restore(app),
+                    "settings" => {
+                        restore(app);
+                        if let Some(window) = app.get_webview_window("main") {
+                            if let Ok(url) = tauri::Url::parse("http://tauri.localhost/index.html?settings=1") {
+                                let _ = window.navigate(url);
+                            }
+                        }
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event {
+                    if matches!(event,
+                        TrayIconEvent::Click { button: MouseButton::Left, .. } |
+                        TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
+                    ) {
                         restore(tray.app_handle());
                     }
                 })
                 .build(app)?;
-            let state = Mutex::new((0u32, None::<Instant>));
+            let recent = Mutex::new(HashMap::<(u32,i64),Instant>::new());
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .visible(false)
+                .initialization_script("Object.defineProperty(window,'__LANCHAT_DESKTOP__',{value:true});")
                 .on_document_title_changed(move |window, title| {
-                    let Some(n) = unread(&title) else { return };
-                    let notify = {
-                        let mut s = state.lock().unwrap();
-                        if n == s.0 { return; }
-                        let send = n > s.0 && s.1.map_or(true, |t| t.elapsed() >= Duration::from_secs(4));
-                        s.0 = n;
-                        if send { s.1 = Some(Instant::now()); }
-                        send
-                    };
-                    let _ = tray.set_icon(Some(if n > 0 { active.clone() } else { icon.clone() }));
-                    let _ = tray.set_tooltip(Some(&title));
-                    if notify && alerts.is_checked().unwrap_or(false) {
-                        let _ = window.app_handle().notification().builder()
-                            .title("澜信")
-                            .body(format!("你有 {n} 条未读消息，点击托盘图标查看"))
-                            .show();
+                    if let Some((page, chat)) = route(&title) {
+                        if !alerts.is_checked().unwrap_or(false) { return; }
+                        let mut sent = recent.lock().unwrap();
+                        sent.retain(|_, t| t.elapsed() < Duration::from_secs(3));
+                        if sent.insert((page, chat), Instant::now()).is_none() {
+                            let app = window.app_handle().clone();
+                            std::thread::spawn(move || notify(app, page, chat));
+                        }
+                    } else if let Some(n) = unread(&title) {
+                        let _ = tray.set_icon(Some(if n > 0 { active.clone() } else { icon.clone() }));
+                        let _ = tray.set_tooltip(Some(&title));
                     }
                 })
                 .build()?;

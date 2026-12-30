@@ -1,6 +1,6 @@
 [package]
 name = "lanchat"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 
@@ -9,7 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tauri-winrt-notification = "0.8.1"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

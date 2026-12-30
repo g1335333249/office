@@ -27,7 +27,7 @@ func (a *app) groupList(uid int) ([]person, error) {
  (SELECT COUNT(*) FROM members z WHERE z.conversation_id=c.id),
  (SELECT COUNT(*) FROM receipts r JOIN messages x ON x.id=r.message_id
   WHERE x.conversation_id=c.id AND r.user_id=b.user_id AND r.seen IS NULL AND x.id>b.joined_after),
- COALESCE(CASE m.kind WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
+ COALESCE(CASE m.kind WHEN 'mixed' THEN '[图文]' WHEN 'image' THEN '[图片]' WHEN 'file' THEN CONCAT('[文件] ',m.body) ELSE LEFT(m.body,60) END,''),
  COALESCE(m.created,0)
  FROM members b JOIN conversations c ON c.id=b.conversation_id
  LEFT JOIN messages m ON m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=c.id AND id>b.joined_after)
@@ -61,7 +61,7 @@ func (a *app) groupInfo(w http.ResponseWriter, r *http.Request, u user) {
 	online := a.hub.online()
 	for rows.Next() {
 		var p groupMember
-		if failed(w, rows.Scan(&g.Name, &g.Owner, &p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled, &p.Manager)) {
+		if failed(w, rows.Scan(&g.Name, &g.Owner, &p.ID, &p.Name, &p.Username, &p.Admin, &p.Enabled, &p.Department, &p.Listed, &p.Avatar, &p.Manager)) {
 			return
 		}
 		p.Online = online[p.ID]
