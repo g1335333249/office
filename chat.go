@@ -18,20 +18,24 @@ import (
 )
 
 type person struct {
+	Count int `json:"count,omitempty"`
 	user
 	Unread int    `json:"unread"`
 	Last   string `json:"last"`
 	At     int64  `json:"at"`
 }
 type message struct {
-	ID   int64  `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	Kind string `json:"kind"`
-	Body string `json:"body"`
-	Size int64  `json:"size"`
-	At   int64  `json:"at"`
-	Seen int64  `json:"seen"`
+	Author string `json:"author,omitempty"`
+	Total  int    `json:"total"`
+	Read   int    `json:"read"`
+	ID     int64  `json:"id"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	Kind   string `json:"kind"`
+	Body   string `json:"body"`
+	Size   int64  `json:"size"`
+	At     int64  `json:"at"`
+	Seen   int64  `json:"seen"`
 }
 
 func dm(i, j int) string { return fmt.Sprintf("%d:%d", min(i, j), max(i, j)) }
@@ -58,7 +62,7 @@ func (a *app) people(w http.ResponseWriter, r *http.Request, u user) {
 		list = append(list, p)
 	}
 	if !failed(w, rows.Err()) {
-		out(w, list)
+		a.attachGroups(w, u.ID, list)
 	}
 }
 func pathID(r *http.Request) int { id, _ := strconv.Atoi(r.PathValue("id")); return id }
@@ -67,6 +71,10 @@ func (a *app) history(w http.ResponseWriter, r *http.Request, u user) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	if before <= 0 {
 		before = 1<<63 - 1
+	}
+	if id < 0 {
+		a.groupHistory(w, u, -id, before)
+		return
 	}
 	rows, err := a.db.Query(`SELECT m.id,m.sender,r.user_id,m.kind,m.body,m.size,m.created,COALESCE(r.seen,0)
  FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN receipts r ON r.message_id=m.id
@@ -112,7 +120,7 @@ func (a *app) send(w http.ResponseWriter, r *http.Request, u user) {
 	a.save(w, m)
 }
 func (a *app) save(w http.ResponseWriter, m message) bool {
-	if m.To <= 0 || m.To == m.From {
+	if m.To == 0 || m.To == m.From {
 		reject(w, 400, "收件人无效")
 		return false
 	}
@@ -121,29 +129,41 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 		return false
 	}
 	defer tx.Rollback()
-	var enabled bool
-	err = tx.QueryRow("SELECT enabled FROM users WHERE id=?", m.To).Scan(&enabled)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
-		reject(w, 400, "账号不可用")
-		return false
-	}
-	if failed(w, err) {
-		return false
-	}
-	res, err := tx.Exec(`INSERT INTO conversations(kind,dm_key) VALUES('dm',?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)`, dm(m.From, m.To))
-	if failed(w, err) {
-		return false
-	}
-	cid, err := res.LastInsertId()
-	if failed(w, err) {
-		return false
-	}
-	_, err = tx.Exec("INSERT INTO members VALUES(?,?),(?,?) ON DUPLICATE KEY UPDATE user_id=user_id", cid, min(m.From, m.To), cid, max(m.From, m.To))
-	if failed(w, err) {
-		return false
+	var cid int64
+	var dest []int
+	if m.To < 0 {
+		var ok bool
+		dest, ok = snapshot(w, tx, &m)
+		if !ok {
+			return false
+		}
+		cid = -int64(m.To)
+	} else {
+		dest = []int{m.To}
+		var enabled bool
+		err = tx.QueryRow("SELECT enabled FROM users WHERE id=?", m.To).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+			reject(w, 400, "账号不可用")
+			return false
+		}
+		if failed(w, err) {
+			return false
+		}
+		res, err := tx.Exec(`INSERT INTO conversations(kind,dm_key) VALUES('dm',?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)`, dm(m.From, m.To))
+		if failed(w, err) {
+			return false
+		}
+		cid, err = res.LastInsertId()
+		if failed(w, err) {
+			return false
+		}
+		_, err = tx.Exec("INSERT INTO members(conversation_id,user_id) VALUES(?,?),(?,?) ON DUPLICATE KEY UPDATE user_id=user_id", cid, min(m.From, m.To), cid, max(m.From, m.To))
+		if failed(w, err) {
+			return false
+		}
 	}
 	m.At = time.Now().UnixMilli()
-	res, err = tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created) VALUES(?,?,?,?,?,?)", cid, m.From, m.Kind, m.Body, m.Size, m.At)
+	res, err := tx.Exec("INSERT INTO messages(conversation_id,sender,kind,body,size,created) VALUES(?,?,?,?,?,?)", cid, m.From, m.Kind, m.Body, m.Size, m.At)
 	if failed(w, err) {
 		return false
 	}
@@ -151,13 +171,19 @@ func (a *app) save(w http.ResponseWriter, m message) bool {
 	if failed(w, err) {
 		return false
 	}
-	_, err = tx.Exec("INSERT INTO receipts(message_id,user_id) VALUES(?,?)", m.ID, m.To)
+	args := make([]any, 0, len(dest)*2)
+	for _, uid := range dest {
+		args = append(args, m.ID, uid)
+	}
+	_, err = tx.Exec("INSERT INTO receipts(message_id,user_id) VALUES "+strings.TrimSuffix(strings.Repeat("(?,?),", len(dest)), ","), args...)
 	if failed(w, err) || failed(w, tx.Commit()) {
 		return false
 	}
 	ev := event{Type: "message", Message: &m}
 	a.hub.emit(m.From, ev)
-	a.hub.emit(m.To, ev)
+	for _, uid := range dest {
+		a.hub.emit(uid, ev)
+	}
 	out(w, m)
 	return true
 }
@@ -173,19 +199,80 @@ func (a *app) read(w http.ResponseWriter, r *http.Request, u user) {
 		reject(w, 400, "无效的已读请求")
 		return
 	}
-	seen := time.Now().UnixMilli()
-	args := []any{seen, u.ID, in.From}
-	for _, id := range in.IDs {
-		args = append(args, id)
-	}
-	_, err := a.db.Exec(`UPDATE receipts r JOIN messages m ON m.id=r.message_id SET r.seen=? WHERE r.user_id=? AND m.sender=? AND r.seen IS NULL AND r.message_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(in.IDs)), ",")+")", args...)
+	tx, err := a.db.Begin()
 	if failed(w, err) {
 		return
 	}
-	ev := event{Type: "seen", From: u.ID, To: in.From, IDs: in.IDs, Seen: seen}
+	defer tx.Rollback()
+	args := []any{u.ID}
+	for _, id := range in.IDs {
+		args = append(args, id)
+	}
+	clause := "c.kind='dm' AND m.sender=?"
+	if in.From < 0 {
+		clause = "c.kind='group' AND c.id=?"
+		args = append(args, -in.From)
+	} else {
+		args = append(args, in.From)
+	}
+	rows, err := tx.Query(`SELECT r.message_id,m.sender FROM receipts r JOIN messages m ON m.id=r.message_id
+ JOIN conversations c ON c.id=m.conversation_id JOIN members b ON b.conversation_id=c.id AND b.user_id=r.user_id
+ WHERE r.user_id=? AND r.seen IS NULL AND m.id>b.joined_after AND r.message_id IN (`+placeholders(len(in.IDs))+") AND "+clause+" ORDER BY r.message_id FOR UPDATE", args...)
+	if failed(w, err) {
+		return
+	}
+	defer rows.Close()
+	ids := []int64{}
+	bySender := map[int][]int64{}
+	for rows.Next() {
+		var id int64
+		var sender int
+		if failed(w, rows.Scan(&id, &sender)) {
+			return
+		}
+		ids = append(ids, id)
+		bySender[sender] = append(bySender[sender], id)
+	}
+	if failed(w, rows.Err()) {
+		return
+	}
+	seen := time.Now().UnixMilli()
+	if len(ids) == 0 {
+		out(w, seen)
+		return
+	}
+	args = []any{seen, u.ID}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	_, err = tx.Exec("UPDATE receipts SET seen=? WHERE user_id=? AND message_id IN ("+placeholders(len(ids))+")", args...)
+	if failed(w, err) || failed(w, tx.Commit()) {
+		return
+	}
+	ev := event{Type: "seen", From: u.ID, To: in.From, IDs: ids, Seen: seen}
 	a.hub.emit(u.ID, ev)
-	if in.From > 0 {
-		a.hub.emit(in.From, ev)
+	if in.From < 0 {
+		counts, e := a.db.Query("SELECT message_id,COUNT(seen) FROM receipts WHERE message_id IN ("+placeholders(len(ids))+") GROUP BY message_id", args[2:]...)
+		if failed(w, e) {
+			return
+		}
+		defer counts.Close()
+		ev.Counts = map[int64]int{}
+		for counts.Next() {
+			var id int64
+			var n int
+			if failed(w, counts.Scan(&id, &n)) {
+				return
+			}
+			ev.Counts[id] = n
+		}
+		if failed(w, counts.Err()) {
+			return
+		}
+	}
+	for uid, subset := range bySender {
+		ev.IDs = subset
+		a.hub.emit(uid, ev)
 	}
 	out(w, seen)
 }
@@ -220,7 +307,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request, u user) {
 }
 func (a *app) image(w http.ResponseWriter, r *http.Request, u user) {
 	var name string
-	err := a.db.QueryRow(`SELECT m.body FROM messages m JOIN members b ON b.conversation_id=m.conversation_id WHERE b.user_id=? AND m.id=? AND m.kind='image'`, u.ID, pathID(r)).Scan(&name)
+	err := a.db.QueryRow(`SELECT m.body FROM messages m JOIN members b ON b.conversation_id=m.conversation_id WHERE b.user_id=? AND m.id>b.joined_after AND m.id=? AND m.kind='image'`, u.ID, pathID(r)).Scan(&name)
 	if err != nil {
 		http.NotFound(w, r)
 		return

@@ -92,3 +92,114 @@ test('private chat, receipts, images, RTC download and administration', async ({
     ).status(),
   ).toBe(400)
 })
+
+test('groups: membership, receipt snapshots, role changes and group WebRTC', async ({ browser }) => {
+  test.setTimeout(120000)
+  const a = await browser.newPage(),
+    b = await browser.newPage(),
+    c = await browser.newPage()
+  await login(a, 'admin')
+  const post = (page, path, data) => page.request.post(base + '/api/' + path, { headers, data })
+  const get = (page, path) => page.request.get(base + '/api/' + path)
+  const group = (page) => page.locator('.person').filter({ hasText: '研发组' })
+  const button = (page, name) => page.getByRole('button', { name, exact: true })
+  const member = (page, name) => page.locator('.member').filter({ hasText: name })
+  const send = async (page, body) => {
+    await page.locator('textarea').fill(body)
+    await page.locator('textarea').press('Enter')
+    await expect(page.locator('article').getByText(body, { exact: true })).toBeVisible()
+  }
+  for (const [username, name] of [
+    ['sun', '孙岚'],
+    ['lin', '林远'],
+  ]) {
+    expect((await post(a, 'admin/create', { username, name, password })).ok()).toBeTruthy()
+  }
+  await login(b, 'sun')
+  await login(c, 'lin')
+  await button(a, '创建群聊').click()
+  await a.getByPlaceholder('输入群名称').fill('研发组')
+  await member(a, '孙岚').locator('input').check()
+  await button(a, '确认创建').click()
+  await send(a, '仅原成员可见')
+  const groups = await (await get(a, 'people')).json()
+  const id = -groups.find((x) => x.name === '研发组').id
+  const change = (page, action, extra = {}) => post(page, 'groups', { action, id, ...extra })
+  const old = (await (await get(a, 'chat/-' + id)).json())[0]
+  expect((await get(c, 'readers/' + old.id)).status()).toBe(404)
+  expect((await change(b, 'rename', { name: '禁止修改' })).status()).toBe(403)
+  await button(a, '群聊设置').click()
+  await button(a, '邀请成员').click()
+  await member(a, '林远').locator('input').check()
+  await button(a, '确认邀请').click()
+  await expect(a.getByText('群成员 · 3')).toBeVisible()
+  await member(a, '孙岚').getByText('设为管理员').click()
+  await expect(member(a, '孙岚').getByText('取消管理')).toBeVisible()
+  await button(a, '关闭').click()
+  await expect(group(c)).toBeVisible()
+  expect(await (await get(c, 'chat/-' + id)).json()).toEqual([])
+  expect((await get(c, 'readers/' + old.id)).status()).toBe(404)
+  await send(a, '周五例会')
+  const msg = a.locator('article').filter({ hasText: '周五例会' })
+  await expect(msg).toContainText('2 人未读')
+  await expect(c).toHaveTitle(/\(1\) 澜信/)
+  await b.bringToFront()
+  await group(b).click()
+  await expect(msg).toContainText('1 人已读')
+  await msg.getByRole('button', { name: '查看回执' }).click()
+  await expect(member(a, '林远')).toBeVisible()
+  await button(a, '已读 1').click()
+  await expect(member(a, '孙岚')).toBeVisible()
+  await c.bringToFront()
+  await group(c).click()
+  await expect(button(a, '已读 2')).toBeVisible({ timeout: 10000 })
+  await button(a, '关闭').click()
+  await expect(msg).toContainText('全部已读')
+  await expect(c).toHaveTitle('澜信 · LanChat')
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await a
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'group.png', mimeType: 'image/png', buffer: png })
+  const image = c.locator('article img')
+  await expect(image).toBeVisible()
+  const url = await image.getAttribute('src')
+  const file = Buffer.from('group attachment')
+  await a
+    .locator('input[type=file]')
+    .last()
+    .setInputFiles({ name: 'team.txt', mimeType: 'text/plain', buffer: file })
+  for (const page of [b, c]) {
+    await page.evaluate(() => {
+      delete window.showSaveFilePicker
+    })
+    const download = page.waitForEvent('download')
+    await button(page, '下载').click()
+    expect(file.equals(await readFile(await (await download).path()))).toBeTruthy()
+  }
+  const history = await (await get(a, 'chat/-' + id)).json()
+  const message = history.find((m) => m.body === '周五例会')
+  expect(message.read).toBe(2)
+  const target = (await (await get(c, 'me')).json()).id
+  expect((await change(b, 'dissolve')).status()).toBe(403)
+  await button(b, '群聊设置').click()
+  b.once('dialog', (d) => d.accept())
+  await member(b, '林远').getByText('移除').click()
+  await expect(group(c)).toHaveCount(0)
+  expect((await get(c, 'groups/' + id)).status()).toBe(403)
+  expect((await get(c, 'readers/' + message.id)).status()).toBe(404)
+  expect((await c.request.get(base + url)).status()).toBe(404)
+  expect((await post(c, 'send', { to: -id, kind: 'text', body: 'blocked' })).status()).toBe(403)
+  expect((await (await get(a, 'readers/' + message.id)).json()).length).toBe(2)
+  expect((await change(b, 'invite', { users: [target] })).ok()).toBeTruthy()
+  expect((await c.request.get(base + url)).status()).toBe(404)
+  expect(await (await get(c, 'chat/-' + id)).json()).toEqual([])
+  expect((await change(a, 'transfer', { target })).ok()).toBeTruthy()
+  expect((await change(a, 'dissolve')).status()).toBe(403)
+  expect((await change(a, 'leave')).ok()).toBeTruthy()
+  expect((await change(c, 'dissolve')).ok()).toBeTruthy()
+  await expect(group(b)).toHaveCount(0)
+})

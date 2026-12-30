@@ -2,6 +2,8 @@
 import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import {
   MessagesSquare,
+  UsersRound,
+  UserRoundPlus,
   Search,
   LogOut,
   Settings2,
@@ -20,6 +22,23 @@ import {
 import { api, bytes, time, type Msg, type Person } from './api'
 import { progress, files, signaling, signal, download, cancel } from './transfer'
 import Admin from './Admin.vue'
+import GroupPanel from './GroupPanel.vue'
+import Readers from './Readers.vue'
+const groupPanel = ref<number | null>(null),
+  receipt = ref<Msg>(),
+  revision = ref(0)
+async function groupChanged(id: number) {
+  groupPanel.value = null
+  query.value = ''
+  await sync()
+  choose(id)
+}
+function senderOnline(id: number) {
+  return people.value.some((p) => p.id === id && p.online)
+}
+function updateCount(n: number) {
+  if (receipt.value) receipt.value.read = n
+}
 
 const me = ref<Person>(),
   ready = ref(false),
@@ -60,7 +79,14 @@ async function sync() {
   const n = ++version
   try {
     const list = await api<Person[]>('people')
-    if (n === version) people.value = list
+    if (n !== version) return
+    people.value = list
+    if (selected.value < 0 && !peer.value) {
+      groupPanel.value = null
+      receipt.value = undefined
+      preview.value = ''
+      choose(0)
+    }
   } catch (e) {
     warn(e)
   }
@@ -77,6 +103,7 @@ function merge(list: Msg[]) {
   const byId = new Map(messages.value.map((m) => [m.id, m]))
   for (const m of list) {
     const old = byId.get(m.id)
+    if (old) m.read = Math.max(old.read, m.read)
     if (old?.seen && !m.seen) m.seen = old.seen
     byId.set(m.id, m)
   }
@@ -93,7 +120,8 @@ async function history(older = false) {
     if (n !== generation) return
     const el = historyBox.value,
       h = el?.scrollHeight ?? 0
-    if (!older) messages.value = messages.value.filter((m) => list.length && m.id > list[0].id)
+    if (!older && list.length)
+      messages.value = messages.value.filter((m) => m.id >= list[list.length - 1].id)
     merge(list)
     more.value = list.length === 60
     await nextTick()
@@ -121,7 +149,7 @@ function choose(id: number) {
 }
 function receive(m: Msg) {
   const fromMe = m.from === me.value?.id
-  if ((fromMe ? m.to : m.from) === selected.value) {
+  if ((m.to < 0 || fromMe ? m.to : m.from) === selected.value) {
     const el = historyBox.value
     const follow = fromMe || !el || el.scrollHeight - el.clientHeight - el.scrollTop < 100
     merge([m])
@@ -148,10 +176,20 @@ function connect() {
   socket.onmessage = ({ data }) => {
     const e = JSON.parse(data)
     if (e.type === 'sync') refresh()
+    if (e.type === 'group') {
+      if (groupPanel.value === -e.to) revision.value++
+      void sync()
+    }
     if (e.type === 'message') receive(e.message)
     if (e.type === 'seen') {
-      for (const m of messages.value)
-        if (m.to === e.from && m.from === e.to && e.ids.includes(m.id)) m.seen ||= e.seen
+      for (const m of messages.value) {
+        if (!e.ids.includes(m.id)) continue
+        if (m.to < 0 && m.to === e.to) {
+          if (me.value?.id === e.from) m.seen ||= e.seen
+          else if (m.from === me.value?.id)
+            m.read = Math.min(m.total, Math.max(m.read, e.counts?.[m.id] ?? m.read))
+        } else if (m.to === e.from && m.from === e.to) m.seen ||= e.seen
+      }
       refresh()
     }
     if (e.type === 'offer' || e.type === 'answer') void signal(e).catch(warn)
@@ -249,7 +287,17 @@ function scheduleRead() {
 async function mark() {
   const el = historyBox.value,
     from = selected.value
-  if (!el || !from || admin.value || document.hidden || !document.hasFocus() || preview.value || reading)
+  if (
+    !el ||
+    !from ||
+    admin.value ||
+    document.hidden ||
+    !document.hasFocus() ||
+    preview.value ||
+    groupPanel.value !== null ||
+    receipt.value ||
+    reading
+  )
     return
   const view = el.getBoundingClientRect()
   const ids = Array.from(el.querySelectorAll<HTMLElement>('[data-unseen]'))
@@ -272,7 +320,18 @@ async function mark() {
     window.setTimeout(scheduleRead, 800)
   }
 }
-watch([admin, preview], scheduleRead)
+watch([admin, preview, groupPanel, receipt], scheduleRead)
+// The native shell observes a numeric title. Remote pages have no desktop IPC access.
+let titleTimer = 0
+watch(
+  () => people.value.reduce((sum, p) => sum + p.unread, 0),
+  (n) => {
+    clearTimeout(titleTimer)
+    titleTimer = window.setTimeout(() => {
+      document.title = (n ? '(' + n + ') ' : '') + '澜信 · LanChat'
+    }, 500)
+  },
+)
 onMounted(async () => {
   try {
     me.value = await api('me')
@@ -284,7 +343,11 @@ onMounted(async () => {
   window.addEventListener('focus', scheduleRead)
   document.addEventListener('visibilitychange', scheduleRead)
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') preview.value = ''
+    if (e.key === 'Escape') {
+      preview.value = ''
+      groupPanel.value = null
+      receipt.value = undefined
+    }
   })
 })
 </script>
@@ -333,10 +396,13 @@ onMounted(async () => {
     <template v-else>
       <aside>
         <header>
-          <h2>消息</h2>
+          <h2 class="grow">消息</h2>
           <small :class="{ connected: online }">{{ online ? '已连接' : '重连中…' }}</small>
+          <button class="group-action" title="创建群聊" aria-label="创建群聊" @click="groupPanel = 0">
+            <UserRoundPlus />
+          </button>
         </header>
-        <label class="search"><Search /><input v-model="query" placeholder="搜索联系人" /></label>
+        <label class="search"><Search /><input v-model="query" placeholder="搜索联系人或群聊" /></label>
         <div class="people">
           <button
             v-for="p in matches"
@@ -345,10 +411,13 @@ onMounted(async () => {
             :class="{ chosen: selected === p.id }"
             @click="choose(p.id)"
           >
-            <span class="avatar" :class="'color' + (p.id % 4)">{{ p.name[0] }}<i v-if="p.online" /></span>
+            <span v-if="p.id < 0" class="avatar group-icon"><UsersRound /></span>
+            <span v-else class="avatar" :class="'color' + (p.id % 4)"
+              >{{ p.name[0] }}<i v-if="p.online"
+            /></span>
             <span class="grow"
               ><b>{{ p.name }}</b
-              ><small>{{ p.last || '@' + p.username }}</small></span
+              ><small>{{ p.last || (p.id < 0 ? p.count + ' 人群聊' : '@' + p.username) }}</small></span
             >
             <span class="right"
               ><small>{{ p.at ? time(p.at) : '' }}</small
@@ -369,10 +438,21 @@ onMounted(async () => {
         <header>
           <button class="back" aria-label="返回" @click="choose(0)"><ArrowLeft /></button
           ><b>{{ peer.name }}</b>
-          <small :class="{ connected: peer.online }">{{
-            !peer.enabled ? '已停用' : peer.online ? '在线' : '离线'
-          }}</small
-          ><span class="grow" /><small>@{{ peer.username }}</small>
+          <template v-if="peer.id < 0"
+            ><small>{{ peer.count }} 人</small><span class="grow" /><button
+              class="group-action"
+              aria-label="群聊设置"
+              @click="groupPanel = -peer.id"
+            >
+              <UsersRound />群聊设置
+            </button></template
+          >
+          <template v-else
+            ><small :class="{ connected: peer.online }">{{
+              !peer.enabled ? '已停用' : peer.online ? '在线' : '离线'
+            }}</small
+            ><span class="grow" /><small>@{{ peer.username }}</small></template
+          >
         </header>
         <div ref="historyBox" class="history" @scroll="scheduleRead">
           <button v-if="more" class="older" :disabled="loading" @click="history(true)">
@@ -383,8 +463,9 @@ onMounted(async () => {
             v-for="m in messages"
             :key="m.id"
             :class="{ mine: m.from === me.id }"
-            :data-unseen="m.to === me.id && !m.seen ? m.id : undefined"
+            :data-unseen="m.from !== me.id && !m.seen ? m.id : undefined"
           >
+            <span class="author" v-if="m.to < 0 && m.from !== me.id">{{ m.author }}</span>
             <div v-if="m.kind === 'text'" class="bubble">{{ m.body }}</div>
             <button v-else-if="m.kind === 'image'" class="photo" @click="preview = '/api/image/' + m.id">
               <img :src="'/api/image/' + m.id" alt="聊天图片" @load="scheduleRead" />
@@ -395,13 +476,13 @@ onMounted(async () => {
                 <b>{{ m.body }}</b
                 ><small>{{ bytes(m.size) }} · 点对点直传</small>
               </div>
-              <template v-if="m.to === me.id">
+              <template v-if="m.from !== me.id">
                 <button v-if="progress[m.id]?.busy" aria-label="取消" @click="cancel(m.id)"><X /></button>
                 <button
                   v-else
                   aria-label="下载"
                   title="下载"
-                  :disabled="!peer.online || !online"
+                  :disabled="!senderOnline(m.from) || !online"
                   @click="download(m)"
                 >
                   <Download />
@@ -409,7 +490,7 @@ onMounted(async () => {
                 <small
                   >{{
                     progress[m.id]?.status ||
-                    (peer.online ? '点击下载，需发送页面保持打开' : '发送者离线')
+                    (senderOnline(m.from) ? '点击下载，需发送页面保持打开' : '发送者离线')
                   }}
                   {{ progress[m.id]?.busy ? progress[m.id].percent + '%' : '' }}</small
                 >
@@ -419,9 +500,19 @@ onMounted(async () => {
               }}</small>
             </div>
             <footer>
-              {{ time(m.at)
-              }}<span
-                v-if="m.from === me.id"
+              {{ time(m.at) }}
+              <button v-if="m.to < 0" class="receipt" @click="receipt = m" aria-label="查看回执">
+                <CheckCheck v-if="m.from === me.id && m.read === m.total" />
+                {{
+                  m.from === me.id
+                    ? m.read === m.total
+                      ? '全部已读'
+                      : m.read + ' 人已读 · ' + (m.total - m.read) + ' 人未读'
+                    : '查看回执'
+                }}
+              </button>
+              <span
+                v-else-if="m.from === me.id"
                 :class="{ seen: m.seen }"
                 :title="m.seen ? new Date(m.seen).toLocaleString() : ''"
                 ><CheckCheck v-if="m.seen" /><Check v-else />{{ m.seen ? '已读' : '未读' }}</span
@@ -463,6 +554,23 @@ onMounted(async () => {
       </section>
     </template>
   </main>
+  <GroupPanel
+    v-if="me && groupPanel !== null"
+    :id="groupPanel"
+    :revision="revision"
+    :me="me.id"
+    :people="people"
+    @error="warn"
+    @close="groupPanel = null"
+    @changed="groupChanged"
+  />
+  <Readers
+    v-if="receipt"
+    :message="receipt"
+    @count="updateCount"
+    @error="warn"
+    @close="receipt = undefined"
+  />
   <div v-if="preview" class="preview" @click="preview = ''">
     <img :src="preview" alt="原图" /><button aria-label="关闭"><X /></button>
   </div>

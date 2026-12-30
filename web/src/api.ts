@@ -1,4 +1,5 @@
 export type Person = {
+  count?: number
   id: number
   name: string
   username: string
@@ -10,6 +11,9 @@ export type Person = {
   at: number
 }
 export type Msg = {
+  author?: string
+  total: number
+  read: number
   id: number
   from: number
   to: number

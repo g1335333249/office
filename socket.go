@@ -10,17 +10,18 @@ import (
 )
 
 type event struct {
-	Type     string   `json:"type"`
-	Message  *message `json:"message,omitempty"`
-	IDs      []int64  `json:"ids,omitempty"`
-	Seen     int64    `json:"seen,omitempty"`
-	From     int      `json:"from,omitempty"`
-	To       int      `json:"to,omitempty"`
-	File     int64    `json:"file,omitempty"`
-	SDP      string   `json:"sdp,omitempty"`
-	Source   string   `json:"source,omitempty"`
-	Dest     string   `json:"dest,omitempty"`
-	Transfer string   `json:"transfer,omitempty"`
+	Counts   map[int64]int `json:"counts,omitempty"`
+	Type     string        `json:"type"`
+	Message  *message      `json:"message,omitempty"`
+	IDs      []int64       `json:"ids,omitempty"`
+	Seen     int64         `json:"seen,omitempty"`
+	From     int           `json:"from,omitempty"`
+	To       int           `json:"to,omitempty"`
+	File     int64         `json:"file,omitempty"`
+	SDP      string        `json:"sdp,omitempty"`
+	Source   string        `json:"source,omitempty"`
+	Dest     string        `json:"dest,omitempty"`
+	Transfer string        `json:"transfer,omitempty"`
 }
 type client struct {
 	uid   int
@@ -123,18 +124,35 @@ func (a *app) socket(w http.ResponseWriter, r *http.Request, u user) {
 		if in.Type != "offer" && in.Type != "answer" || in.File <= 0 || len(in.Transfer) > 64 || len(in.Dest) > 64 {
 			continue
 		}
-		var sender, receiver int
-		if a.db.QueryRow(`SELECT m.sender,r.user_id FROM messages m JOIN receipts r ON m.id=r.message_id WHERE m.id=? AND m.kind='file'`, in.File).Scan(&sender, &receiver) != nil {
+		// Resolve the recipient from the authenticated socket or the answer's destination.
+		receiver := u.ID
+		if in.Type == "answer" {
+			receiver = 0
+			h.RLock()
+			for dst := range h.clients {
+				if dst.sid == in.Dest {
+					receiver = dst.uid
+					break
+				}
+			}
+			h.RUnlock()
+			if receiver == 0 {
+				continue
+			}
+		} else {
+			in.Dest = ""
+		}
+		var sender int
+		if a.db.QueryRow(`SELECT m.sender FROM messages m
+ JOIN receipts r ON m.id=r.message_id AND r.user_id=?
+ JOIN members b ON b.conversation_id=m.conversation_id AND b.user_id=r.user_id
+ JOIN members s ON s.conversation_id=m.conversation_id AND s.user_id=m.sender
+ WHERE m.id=? AND m.kind='file' AND m.id>b.joined_after AND m.id>s.joined_after`, receiver, in.File).Scan(&sender) != nil {
 			continue
 		}
 		target := sender
-		if in.Type == "offer" {
-			if u.ID != receiver {
-				continue
-			}
-			in.Dest = ""
-		} else {
-			if u.ID != sender || in.Dest == "" {
+		if in.Type == "answer" {
+			if u.ID != sender {
 				continue
 			}
 			target = receiver

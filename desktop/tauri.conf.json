@@ -1,13 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LanChat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "local.lanchat.desktop",
   "build": { "frontendDist": "ui" },
   "app": {
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "澜信 · LanChat",
         "width": 1150,
         "height": 790,

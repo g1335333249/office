@@ -82,9 +82,9 @@ export async function signal(s: Signal) {
     return
   }
   const item = files.get(s.file)
-  if (!item || item.to !== s.from) return
+  if (!item || !s.from || (item.to > 0 && item.to !== s.from)) return
   const { file } = item
-  const { pc, stop, touch } = job(s.file, item.to, () => {})
+  const { pc, stop, touch } = job(s.file, s.from, () => {})
   pc.ondatachannel = ({ channel: c }) => {
     if (c.label !== s.transfer) {
       stop()

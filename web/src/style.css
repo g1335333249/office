@@ -547,3 +547,124 @@ textarea {
     padding: 0 12px;
   }
 }
+.shade {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: #0f234552;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  width: min(510px, calc(100vw - 28px));
+  max-height: 90dvh;
+  padding: 18px 22px;
+  background: white;
+  border-radius: 18px;
+  box-shadow: 0 20px 70px #12254735;
+}
+.panel header {
+  padding: 0;
+  min-height: 38px;
+}
+.panel header > svg,
+.receipt,
+.group-action {
+  color: var(--blue);
+}
+.panel .search {
+  margin: 0;
+}
+.panel-actions,
+.member,
+.inline-form,
+.read-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.panel-actions {
+  justify-content: flex-end;
+}
+.member {
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+.member + .member {
+  border-top: 1px solid var(--rule);
+}
+.member button,
+.inline-form button {
+  font-size: 13px;
+  white-space: nowrap;
+  padding: 6px;
+}
+.roster {
+  overflow: auto;
+  min-height: 65px;
+  max-height: 48dvh;
+}
+.roster label {
+  cursor: pointer;
+}
+.panel input[type='checkbox'] {
+  accent-color: var(--blue);
+  width: 17px;
+  height: 17px;
+  margin-right: 6px;
+}
+.member .avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+button.danger {
+  color: #c23b48;
+}
+.quote {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  border-left: 3px solid #96acdf;
+  padding: 6px 10px;
+  color: #506178;
+  background: #f5f8fe;
+}
+.read-tabs {
+  background: #f0f4fa;
+  border-radius: 10px;
+  padding: 4px;
+}
+.read-tabs button {
+  flex: 1;
+}
+.read-tabs button[aria-pressed='true'] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 5px #1b3d6612;
+}
+.receipt {
+  padding: 1px 5px;
+  gap: 4px;
+  font-size: 12px;
+}
+.author {
+  margin: 0 0 4px 2px;
+  font-size: 13px;
+  color: #526685;
+}
+.group-icon {
+  background: #dff1ff;
+  color: #175dba;
+}
+.group-icon svg {
+  width: 23px;
+  height: 23px;
+}
