@@ -84,6 +84,7 @@ fn main() {
                 .build(app)?;
             let state = Mutex::new((0u32, None::<Instant>));
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .visible(false)
                 .on_document_title_changed(move |window, title| {
                     let Some(n) = unread(&title) else { return };
                     let notify = {
@@ -106,6 +107,8 @@ fn main() {
                 .build()?;
             #[cfg(windows)]
             minimize::install(&window)?;
+            window.show()?;
+            window.set_focus()?;
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -3,18 +3,30 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class WindowTest {
+  [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int size);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
 }
 '@
+$runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
+if (!(Test-Path "$runtime\*\msedgewebview2.exe")) {
+  choco install webview2-runtime --yes --no-progress
+  if ($LASTEXITCODE) { throw 'WebView2 runtime unavailable' }
+}
+Get-ChildItem "$runtime\*\msedgewebview2.exe"
 $process = Start-Process -FilePath (Resolve-Path 'target/release/lanchat.exe') -PassThru
 function Wait-ForWindowState([scriptblock]$Condition) {
-  for ($i=0; $i -lt 100; $i++) {
+  for ($i=0; $i -lt 200; $i++) {
     $process.Refresh()
     if ($process.HasExited) { throw "App exited with code $($process.ExitCode)" }
     if (& $Condition) { return }
     Start-Sleep -Milliseconds 200
+  }
+  if ($handle) {
+    Write-Host "Visible $([WindowTest]::IsWindowVisible($handle)), iconic $([WindowTest]::IsIconic($handle)), hung $([WindowTest]::IsHungAppWindow($handle))"
   }
   throw "Timeout waiting for $Condition"
 }
@@ -22,14 +34,17 @@ try {
   Wait-ForWindowState { $process.MainWindowHandle -ne [IntPtr]::Zero }
   $handle = $process.MainWindowHandle
   Start-Sleep -Seconds 2
+  $className = [System.Text.StringBuilder]::new(256)
+  [void][WindowTest]::GetClassName($handle, $className, 256)
+  Write-Host "Class $className, responding $($process.Responding)"
   Write-Host "Minimizing $($process.MainWindowTitle) handle $handle"
   # WM_SYSCOMMAND / SC_MINIMIZE
-  [void][WindowTest]::PostMessage($handle,0x112,0xF020,0)
+  if (![WindowTest]::PostMessage($handle,0x112,0xF020,0)) { throw "Cannot send minimize" }
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
   Write-Host 'Minimize hid the window'
   [void][WindowTest]::ShowWindowAsync($handle,9)
   Wait-ForWindowState { [WindowTest]::IsWindowVisible($handle) }
-  [void][WindowTest]::PostMessage($handle,0x10,0,0)
+  if (![WindowTest]::PostMessage($handle,0x10,0,0)) { throw "Cannot send close" }
   Wait-ForWindowState { ![WindowTest]::IsWindowVisible($handle) }
   Start-Sleep -Seconds 1
   if ($process.HasExited) { throw 'Close terminated the app' }

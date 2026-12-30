@@ -1,11 +1,11 @@
 // Windows does not consistently send a Tauri Resized event on minimize.
-// Route native minimize requests through our regular close-to-tray handler.
+// Hide directly on SC_MINIMIZE and handle programmatic minimize via WM_SIZE.
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            PostMessageW, SC_MINIMIZE, SIZE_MINIMIZED, WM_CLOSE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
+            PostMessageW, ShowWindow, SW_HIDE, SC_MINIMIZE, SIZE_MINIMIZED, WM_CLOSE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND,
         },
     },
 };
@@ -15,9 +15,8 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match msg {
         WM_SYSCOMMAND if (w & 0xfff0) == SC_MINIMIZE as usize => {
-            if PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
-                return 0;
-            }
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
         }
         WM_SIZE if w == SIZE_MINIMIZED as usize => {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
