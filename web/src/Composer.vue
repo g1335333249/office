@@ -261,8 +261,10 @@ function insert(pics: File[]) {
   if ($to.depth > 1 || editor.isActive('codeBlock'))
     editor.commands.setTextSelection(editor.state.doc.content.size - 1)
   const end = editor.state.selection.$to
+  const append = end.pos === editor.state.doc.content.size - 1
   if (end.parentOffset === end.parent.content.size) nodes.push({ type: 'paragraph' })
-  editor.chain().focus().insertContent(nodes).run()
+  editor.commands.insertContent(nodes)
+  editor.commands.focus(append ? 'end' : null)
 }
 function emoji(el: HTMLElement) {
   picker.value?.open(el, (s) => {

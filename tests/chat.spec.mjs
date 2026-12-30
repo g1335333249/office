@@ -191,6 +191,7 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await c.locator('.reaction-row button').click()
   await expect(msg.locator('.reaction-row')).toContainText('1')
   await expect(c).toHaveTitle('蓝信 · LanChat')
+  await a.bringToFront()
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
@@ -199,9 +200,16 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
     .locator('input[type=file]')
     .first()
     .setInputFiles({ name: 'group.png', mimeType: 'image/png', buffer: png })
-  await a.locator('.draft [contenteditable=true]').press('Control+End')
+  await expect(a.locator('.draft-pic')).toHaveCount(1)
+  await expect(a.locator('.draft [contenteditable=true]')).toBeFocused()
   await a.keyboard.insertText('群聊图片说明')
+  await expect(a.locator('.draft')).toContainText('群聊图片说明')
+  await expect(a.locator('.draft-pic')).toHaveCount(1)
+  const created = a.waitForResponse((res) => res.url().includes('/api/mixed/'))
   await button(a, '发送').click()
+  const sentImage = await created
+  expect(sentImage.status(), await sentImage.text()).toBe(200)
+  expect((await sentImage.json()).kind).toBe('mixed')
   await expect(c.locator('article').filter({ hasText: '群聊图片说明' }).locator('img')).toBeVisible()
   const image = c.locator('article img')
   await expect(image).toBeVisible()
