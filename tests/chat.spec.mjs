@@ -220,12 +220,12 @@ test('groups: membership, receipt snapshots, role changes and group WebRTC', asy
   await editor.getByRole('button', { name: '保存修改' }).click()
   const result = await edited
   expect(result.status(), await result.text()).toBe(200)
-  const change = await result.json()
-  expect(change.kind).toBe('mixed')
-  expect(change.body).toContain('群聊图片说明（更新）')
-  expect(JSON.parse(change.body).filter((p) => p.image)).toHaveLength(1)
+  const editedMessage = await result.json()
+  expect(editedMessage.kind).toBe('mixed')
+  expect(editedMessage.body).toContain('群聊图片说明（更新）')
+  expect(JSON.parse(editedMessage.body).filter((p) => p.image)).toHaveLength(1)
   await expect(groupPhoto).toContainText('已编辑')
-  const received = c.locator('[data-message="' + change.id + '"]')
+  const received = c.locator('[data-message="' + editedMessage.id + '"]')
   await expect(received).toContainText('群聊图片说明（更新）')
   await expect(received.locator('img')).toBeVisible()
   expect(
